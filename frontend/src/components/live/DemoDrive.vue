@@ -191,7 +191,6 @@ async function moveToNext() {
   await setSpeed(Math.max(1, Math.round((travelMin * 60 * 1000) / MOVE_MS)))
   for (let step = leftEnd + 1; step < MOVE_STEPS; step++) {
     const [lat, lng] = pointAlong(path, step / MOVE_STEPS)
-    if (step >= REST_ASK_STEP && (await askRestOnWay(next, lat, lng))) return // 11/19 주형: 예약 가는 길 중간에 "시간이 남아요" 카드 → 근처 카페 고르기
     // 11/17: 이동 중에도 몇 점은 서버에 (위치 기록이 비면 회고가 "한 자리에 15분 넘게 머묾 = 계획 밖"으로 봐요). 다음 장소 근처 점은 안 보냄 (일찍 도착 판정 안 되게)
     if (distanceMeters({ lat, lng }, next) > NEAR_NEXT_M) await props.live.placeAt(lat, lng, false)
     else props.live.showAt(lat, lng)
@@ -319,26 +318,13 @@ async function roadPath(from, to) {
   return [[from.lat, from.lng], [to.lat, to.lng]]
 }
 
-// 순환버스 타는 곳·내리는 곳 핀 (좌표가 없으면 그 정류장은 안 그림)
-function showBusStops(setup) {
-  const list = []
-  if (setup.busBoardLat != null) list.push({ key: 'bus-board', name: setup.busDownBoard, lat: setup.busBoardLat, lng: setup.busBoardLng })
-  list.push({ key: 'bus-alight', name: setup.busDownAlight, lat: setup.busDownLat, lng: setup.busDownLng })
-  demoStops.value = list
-}
-
 async function busDown(current, from) {
   const setup = scenario.value
   markIncidentDone('busdown-' + current.id)
   const date = dateText(appNow())
   const departMin = Math.max(minutesOf(appNow()), stayEndOf(current))
   if (departMin > minutesOf(appNow())) await setClock(date, departMin)
-  // 11/19 주형: 어디서 타서 어디서 내리는지 보이게
-  // 11/20 주형: 서울시 정류장 이름으로, 짧게 "타는 곳 → 내리는 곳 · 13분" + 지도에 두 정류장 핀
-  const busWhere = setup.busDownBoard && setup.busDownAlight ? setup.busDownBoard + ' → ' + setup.busDownAlight + ' · ' : ''
-  showLiveNotice({ key: 'busdown-' + current.id, at: hhmm(appNow()), title: '남산 순환버스로 내려가요', body: busWhere + setup.busDownMin + '분', warn: false })
-  showBusStops(setup)
-  await wait(NOTICE_MS)
+  // 11/29 피드백: 버스는 우리가 알아서 타요. 앱은 버스 탄 걸 모르니 "순환버스로 내려가요" 알림·정류장 핀 없이 그냥 빨리 내려감
   const path = await roadPath(from, { lat: setup.busDownLat, lng: setup.busDownLng }) // 11/17: 직선 대신 남산 찻길을 따라 내려가게
   demoRoute.value = path
   await wait(FOLLOW_START_MS)
@@ -358,15 +344,17 @@ async function busDown(current, from) {
   await setSpeed(STAY_SPEED)
   await setClock(date, departMin + setup.busDownMin)
   await props.live.placeAt(setup.busDownLat, setup.busDownLng, true) // 장소 칸은 아니고 버스에서 내린 자리 (다음 [다음 장소로]는 여기서 출발)
-  if (setup.busDownAlight) showLiveNotice({ key: 'busoff-' + current.id, at: hhmm(appNow()), title: setup.busDownAlight + '에서 내렸어요', body: '여기서 다음 장소로 가요', warn: false })
   await props.live.refresh()
+  // 11/29 피드백: 예상보다 빨리 내려왔으니 내린 자리에서 바로 "○○까지 N분 남아요 · 근처 카페" 카드 (가는 길 중간 대신)
+  const list = orderedStops()
+  const next = list[list.findIndex((stop) => stop.id === current.id) + 1] // 다시 읽은 일정이라 같은 칸도 새 객체예요 → id로 찾음
+  if (next) await askRestOnWay(next, setup.busDownLat, setup.busDownLng)
 }
 
-// 11/19 주형: 예약 가는 길 중간(경로 2/3쯤)에서 예약까지 여유가 REST_ASK_MIN 이상이면 가운데 카드 "○○까지 N분 남아요"
-//   → 그 자리에서 멈추고(시계도), [근처 카페 보기]로 예약 가게 근처 카페를 골라 넣어요. [이대로 갈게요]면 다시 [다음 장소로]로 이어서 감
-//   (예전엔 버스에서 내린 자리에서 바로 떠서, [어디 갈까?]가 지금 자리 근처 펍을 추천했어요). 한 예약에 한 번만
+// 예약까지 여유가 REST_ASK_MIN 이상이면 가운데 카드 "○○까지 N분 남아요"
+//   → 그 자리에서 멈추고(시계도), [근처 카페 보기]로 예약 가게 근처 카페를 골라 넣어요. [이대로 갈게요]면 다시 [다음 장소로]로 이어서 감. 한 예약에 한 번만
+//   11/29 피드백: 1일차 팔각정에서 버스로 내려온 자리(busDown 끝)에서만 띄워요. 예전엔 예약 가는 길 중간마다 떠서 2일차 스시이세이 가는 버스에서도 떴어요
 const REST_ASK_MIN = 30
-const REST_ASK_STEP = 8 // 12걸음 중 8번째부터 (가는 길 중간)
 async function askRestOnWay(next, lat, lng) {
   if (!next.fixed || isIncidentDone('rest-' + next.id) || distanceMeters({ lat, lng }, next) <= NEAR_NEXT_M) return false
   await props.live.placeAt(lat, lng, false)

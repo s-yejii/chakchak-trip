@@ -9,13 +9,15 @@ public class DemoRoutes {
 
     private static final double SAME_PLACE_M = 200; // 이 거리 안이면 같은 장소로 봄
 
-    // { 출발 위도, 출발 경도, 도착 위도, 도착 경도, 자동차(택시) 분, 대중교통 분 } · 값이 없으면 -1 (실시간 길찾기)
+    // { 출발 위도, 출발 경도, 도착 위도, 도착 경도, 자동차(택시) 분, 대중교통 분, 도보 분 } · 값이 없으면 -1 (실시간 길찾기)
     private static final double[][] ROUTES = {
         // 영등포 타임스퀘어 → 서울역: 자동차 23분 = TMAP 자동차 길찾기 실제 값 (11/08 17:44 시연 시계)
         //   대중교통은 11/08 TMAP·ODsay 하루 한도가 차서 못 받음 → 한도가 풀리면 실제 값을 받아 채우기 (TODO)
         //   11/09 ① 상재: 대본 숫자(18:22 출발 → 지하철 19:02·KTX 놓침 / 택시 18:45·여유 15분)에 맞추려고 대중교통 40분을 적고, 시연 계정은 늘 이 값을 씀
         //   (늦음 시각 18:22는 DemoDrive.vue TRAIN_INCIDENT_CLOCK)
-        { 37.5172094, 126.9040371, 37.55406888733184, 126.97070335253385, 23, 40 },
+        { 37.5172094, 126.9040371, 37.55406888733184, 126.97070335253385, 23, 40, -1 },
+        // 11/29 주형: 남산 팔각정 → 산청숯불가든 을지로 걸어서 내려가기는 50분 (대본 "약 50분". 실제 도보 길찾기는 38분)
+        { 37.5516394747, 126.9876206116, 37.5658389, 126.9906186, -1, -1, 50 },
     };
 
     private DemoRoutes() {
@@ -29,7 +31,7 @@ public class DemoRoutes {
             if (!isSameFrom || !isSameTo) {
                 continue;
             }
-            double minutes = "car".equals(mode) ? route[4] : "transit".equals(mode) ? route[5] : -1;
+            double minutes = "car".equals(mode) ? route[4] : "transit".equals(mode) ? route[5] : "walk".equals(mode) ? route[6] : -1;
             return minutes < 0 ? null : (int) minutes;
         }
         return null;
