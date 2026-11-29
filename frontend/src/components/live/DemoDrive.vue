@@ -393,9 +393,10 @@ const OKSU_SUBWAY = [
 ]
 
 // 한 구간을 화면에서 움직이며 시계도 그만큼 흐르게. 마지막 점은 서버에도 보냄 (다녀온 길이 회고에 남게)
-async function moveAlong(path, minutes) {
+//   startStep: 이 걸음부터 그림 (앞 걸음을 이미 보냈으면 그 다음부터. 처음부터 다시 그리면 점이 뒤로 튀어요, 11/29)
+async function moveAlong(path, minutes, startStep = 1) {
   await setSpeed(Math.max(1, Math.round((minutes * 60 * 1000) / MOVE_MS)))
-  for (let step = 1; step <= MOVE_STEPS; step++) {
+  for (let step = startStep; step <= MOVE_STEPS; step++) {
     const [lat, lng] = pointAlong(path, step / MOVE_STEPS)
     if (step % 4 === 0) await props.live.placeAt(lat, lng, false)
     else props.live.showAt(lat, lng)
@@ -425,11 +426,13 @@ async function rideHangang(option) {
   demoRide.value = { cap: '🚇 ' + option.boardPier + '행', big: option.boardAt, strong: '배' }
   demoRoute.value = toPier
   // 떠났다는 점 두 개는 시계를 빠르게 하기 전에 보냄 (위치 기록이 시연 시각이라 빨리 감으면 두 점 사이가 2분을 넘어 출발 판정이 안 돼요, 11/17)
-  for (const step of farStepsFrom(toPier, current)) {
+  const leftSteps = farStepsFrom(toPier, current)
+  for (const step of leftSteps) {
     const [lat, lng] = pointAlong(toPier, step / MOVE_STEPS)
     await props.live.placeAt(lat, lng, false)
   }
-  await moveAlong(toPier, option.toBoardMin)
+  // 11/29 주형: 떠났다고 보낸 걸음 다음부터 이어서 감 (예전엔 처음부터 다시 그려서 출발 직후 점이 350m 뒤로 갔다 왔어요)
+  await moveAlong(toPier, option.toBoardMin, leftSteps[leftSteps.length - 1] + 1)
   demoRoute.value = null
   await setSpeed(STAY_SPEED)
   await setClock(date, boardMin) // 선착장에서 배 기다림 → 배 떠나는 시각
