@@ -20,6 +20,7 @@ import TopBar from '@/components/common/TopBar.vue'
 import { generatePlanStream } from '@/api/trips'
 import { useTripStore } from '@/stores/trip'
 import { daysBetween } from '@/utils/dates'
+import { devMode } from '@/utils/devMode'
 import { isSameStay, isStayStop } from '@/utils/mapView'
 import { getPositionOnce } from '@/utils/position'
 import { showToast } from '@/utils/toast'
@@ -78,7 +79,8 @@ const importantNotes = computed(() => {
   const notes = draft.value?.notes || []
   return notes.filter((note) => !note.text.startsWith('✓')).slice(0, MAX_NOTES)
 })
-const placeName = computed(() => store.planArea?.name || conditions?.region || '여행')
+const DEMO_REGION = '서울' // 시연 계정은 예약 가게가 있는 구(강남구 등) 대신 시연 지역 이름으로 고정 (11/29 주형)
+const placeName = computed(() => (devMode.isOn ? DEMO_REGION : store.planArea?.name || conditions?.region || '여행'))
 const dayCount = computed(() => {
   const start = conditions?.startDate || store.planStartDate
   return daysBetween(start, conditions?.endDate || start) + 1
