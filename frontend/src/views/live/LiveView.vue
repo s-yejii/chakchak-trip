@@ -47,7 +47,7 @@ import LiveTour from '@/components/live/LiveTour.vue'
 import { isTourDone, markTourDone } from '@/utils/liveTour'
 import LinkAddSheet from '@/components/live/LinkAddSheet.vue'
 import { useReplanStore } from '@/stores/replan'
-import { demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
+import { boatFixedId, demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
 
 const MUTE_AGAIN_MIN = 10 // "그냥 갈게요" 뒤 이만큼 더 늦어지면 다시 알림
 const LEG_MODE = { walk: 'walk', transit: 'subway', car: 'taxi' } // 서버 이동 수단 → 카드 칩 아이콘
@@ -311,6 +311,7 @@ watch(() => (currentAlert.value ? currentAlert.value.key || currentAlert.value.t
   const alert = currentAlert.value
   if (!alert) return
   if (isAlertMuted.value && isAboutFixed(alert.key)) return // 그대로 가기로 한 예약은 더 안 알림
+  if (isDemoHiddenAlert(alert)) return // 11/29 시연 계정: 이동 중 거짓 알림은 안 띄움 (아래 함수)
   if (isLateOff.value && isLateKey(alert.key) && isAboutFixed(alert.key)) return // [알림 끄기]를 누른 예약의 늦음 배너
   if (/^(late|lost)-/.test(alert.key || '')) {
     // 같은 예약의 옛 알림은 빼요 ("여유 N분뿐", "계획 시간 지남", 덜 늦었을 때의 늦음 알림)
@@ -322,6 +323,31 @@ watch(() => (currentAlert.value ? currentAlert.value.key || currentAlert.value.t
   rememberAlert(alert)
   queueAlert(alert)
 }, { immediate: true })
+// 11/29 시연 계정에서 안 띄울 알림인지 (위 알림 줄과 왼쪽 위 "⚠ 알림" 알약 둘 다 이 기준)
+//   - 한강버스로 가는 예약의 늦음·빠듯 알림 (배 일정대로면 안 늦어요)
+//   - 이미 떠나 이동 중인데 "○○에서 나갈 시간이에요"
+//   - [다음 장소로]로 가는 중 늦음·빠듯 알림: 서버는 탄 걸 몰라 가는 길 점마다 새로 출발하는 걸로 재서 스시이세이 → 동서울 버스에서도 떴어요
+//   (떠나기 전 늦음 카드·놓침 카드는 그대로)
+function isDemoHiddenAlert(alert) {
+  if (!alert) return false
+  const key = alert.key || ''
+  if (isBoatFixedAlert(key)) return true
+  return isMovingDemo() && /^(?:overdue|tight|late-soon|late)-/.test(key)
+}
+// 시연 계정이 [다음 장소로]·한강버스로 이동하는 중인지 (DemoDrive가 이동하는 동안 길·탈것을 넣어 둬요)
+function isMovingDemo() {
+  return devMode.isOn && (!!demoRoute.value || !!demoRide.value)
+}
+// 11/29: 시연 계정이 떠나면 이미 떠 있던 "○○에서 나갈 시간이에요"도 알림 줄에서 지워요 (떠났는데 나갈 시간이라고 남아 있었어요)
+watch(isMovingDemo, (isMoving) => {
+  if (isMoving) removeLiveNotices((notice) => /^overdue-/.test(notice.key || ''))
+})
+// 시연 계정이 한강버스로 가는 예약에 대한 늦음·빠듯 알림인지 (DemoDrive가 배를 타는 동안 boatFixedId를 넣어 둬요)
+function isBoatFixedAlert(key) {
+  if (!devMode.isOn || !boatFixedId.value) return false
+  const match = (key || '').match(/^(?:tight|missed|late-soon|late)-(\d+)/)
+  return !!match && Number(match[1]) === boatFixedId.value
+}
 // 이 알림 key가 지금 고정 칸에 대한 지연 알림인지
 //   key 모양: tight-·missed-·late-soon-·late-·lost- 뒤 번호 = 그 칸 id (예: late-12)
 function isAboutFixed(key) {
@@ -341,6 +367,18 @@ function openAlert(alert) {
   }
   queueAlert(alert)
 }
+// 11/29: 다시 계산해서 그 예약이 이제 안 늦으면(여유 0분 이상) 옛 늦음·빠듯 알림을 알림 줄에서 지워요
+//   (예: 시계가 바뀌거나, 카페를 넣거나 대안을 적용해 늦음이 풀렸는데 "3시간 16분 늦어요"가 남아 있었어요)
+//   지금 서버가 내는 알림과 같은 key는 남겨요 (예: 여유 4분일 때의 빠듯 알림)
+watch(() => (fixed.value ? fixed.value.id + ':' + fixed.value.slackMin + ':' + (currentAlert.value ? currentAlert.value.key : '') : ''), () => {
+  const fixedNow = fixed.value
+  if (!fixedNow || fixedNow.slackMin == null || fixedNow.slackMin < 0) return
+  const alertKey = currentAlert.value ? currentAlert.value.key : ''
+  removeLiveNotices((notice) => {
+    const match = (notice.key || '').match(/^(?:tight|late-soon|late)-(\d+)/)
+    return !!match && Number(match[1]) === fixedNow.id && notice.key !== alertKey
+  })
+})
 // 지금 칸이 바뀌면(어느 칸에서 떠나면) 그 칸의 "○○에서 나갈 시간이에요"(leave-칸id-…) 알림을 닫아요 (지난 말이라서)
 watch(() => (!isReady.value ? undefined : currentStop.value ? currentStop.value.id : null), (currentId) => {
   if (currentId === undefined) return // 아직 상황을 못 받았으면 그대로
@@ -1108,7 +1146,7 @@ function finishTour() {
         <span v-if="!isCardOpen && !isAskingEnd && liveBanner.queue.length && !adding" class="live-noti-at">{{ liveBanner.queue[0].at || '' }}</span>
         <button v-if="!isCardOpen && !isAskingEnd && liveBanner.queue.length && !adding" type="button" class="live-noti-x" aria-label="알림 닫기" @click="closeLiveNotice"><i class="ic ic--s i-close" aria-hidden="true"></i></button>
         <!-- 알약: 알림 띠를 다 닫으면 왼쪽 위 작은 둥근 버튼으로 남아요. 누르면 지금 알림을 다시 띄워요 -->
-        <template v-else-if="status.alert && !isAlertMuted && !(isLateOff && isLateKey(status.alert.key)) && !adding">
+        <template v-else-if="status.alert && !isAlertMuted && !(isLateOff && isLateKey(status.alert.key)) && !isDemoHiddenAlert(status.alert) && !adding">
           <button type="button" class="pill-alert live-pill" :aria-label="isLate ? '지연 알림 펼치기' : '알림 펼치기'" @click="openAlert(status.alert)">
             <i class="ic ic--s i-warning" aria-hidden="true"></i><span class="tn">{{ isLate ? '+' + toDuration(lateMin) : '알림' }}</span><i class="ic ic--s i-down" aria-hidden="true"></i>
           </button>

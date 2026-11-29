@@ -13,7 +13,7 @@ import { addDays } from '@/utils/dates'
 import { appNow, clearCommand, devMode, ensureDemoFlow, INCIDENT_STORE_KEY, syncClock } from '@/utils/devMode'
 import { toMinutes, toTime } from '@/utils/time'
 import { showToast } from '@/utils/toast'
-import { boatChecking, boatPending, demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
+import { boatChecking, boatFixedId, boatPending, demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
 import { incidentClockMin, isBoardingPlace, lateMinutesFor, planDeparture } from '@/utils/departure'
 
 const props = defineProps({
@@ -291,12 +291,11 @@ function stayEndOf(stop) {
   return (isFromPlan ? Math.max(arrived, toMinutes(fresh.time)) : arrived) + (fresh.stay || 0)
 }
 
-// 출발 안내를 먼저 보여 주고 잠깐 기다림 (예약이면 "지금 출발해야 해요", 느슨하면 부드럽게)
+// 출발 안내를 먼저 보여 주고 잠깐 기다림 ("다음 ○○(으)로 이동해요"). 예약 칸으로 갈 때는 안내 없이 바로 떠나요 (11/29)
 async function showNotice(next, travelMin) {
-  const move = '이동 ' + travelMin + '분'
-  showLiveNotice(next.fixed
-    ? { key: 'drive-' + next.id, at: hhmm(appNow()), title: '지금 출발해야 해요', body: next.name + ' ' + next.time + ' 예약 · ' + move, warn: true }
-    : { key: 'drive-' + next.id, at: hhmm(appNow()), title: '다음 ' + next.name + '(으)로 이동해요', body: move, warn: false })
+  // 11/29 주형: 예약 칸으로 갈 때 "지금 출발해야 해요"는 여유와 상관없이 떠서 안 띄워요 (여유가 47분인데도 떴어요)
+  if (next.fixed) return
+  showLiveNotice({ key: 'drive-' + next.id, at: hhmm(appNow()), title: '다음 ' + next.name + '(으)로 이동해요', body: '이동 ' + travelMin + '분', warn: false })
   await wait(NOTICE_MS)
 }
 
@@ -415,6 +414,7 @@ async function rideHangang(option) {
   const leaveMin = boardMin - BOARD_EARLY_MIN - option.toBoardMin
   if (leaveMin > minutesOf(appNow())) await setClock(date, leaveMin)
   clearLiveNotices() // 숙소에서 "나갈 시간이에요" 같은 지난 알림이 배 타는 동안 위를 덮지 않게
+  boatFixedId.value = next.id // 11/29: 배 일정대로면 안 늦으니, 도착할 때까지 이 예약의 늦음·빠듯 알림은 안 띄움
   showLiveNotice({ key: 'hangang-' + next.id, at: hhmm(appNow()), title: '한강버스로 가요', body: option.boardPier + ' 선착장 ' + option.boardAt + ' 배 · ' + option.alightPier + ' ' + option.alightAt + ' 도착', warn: false })
   await wait(NOTICE_MS)
   const from = props.live.position.value || { lat: current.lat, lng: current.lng }
@@ -450,6 +450,7 @@ async function rideHangang(option) {
   demoRoute.value = busPath
   await moveAlong(busPath, option.afterAlightMin)
   await arrive(next, date, toMinutes(option.leaveAt) + option.afterAlightMin)
+  boatFixedId.value = null
 }
 
 watch(() => devMode.command, async (command) => {
