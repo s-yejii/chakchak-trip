@@ -36,6 +36,27 @@ export function stretchTripTo(store, date) {
   return true
 }
 
+/**
+ * 시연 계정 (11/29 주형): 여행 기간을 넣은 예약에 딱 맞춰요. 가장 이른 예약 날 = 1일차, 가장 늦은 예약 날 = 마지막 날
+ * 언제 일정을 만들든(오늘이 며칠이든) 12/5 산청 = 1일차, 12/6 스시도 = 2일차로 나오게. 예전 기본 날짜가 남아 7·8일차가 되던 문제
+ */
+export function fitTripToReserves(store) {
+  const fixed = (store.planConditions || {}).fixed || []
+  if (!fixed.length || !store.planStartDate) return
+  const dates = fixed.map((item) => addDays(store.planStartDate, (item.day || 1) - 1)) // 일차 → 실제 날짜
+  let first = dates[0]
+  let last = dates[0]
+  for (const date of dates) {
+    if (date < first) first = date
+    if (date > last) last = date
+  }
+  const shift = daysBetween(first, store.planStartDate) // 첫날을 앞당기면 +, 늦추면 −만큼 일차가 바뀜
+  if (shift !== 0) shiftFixedDays(store, shift)
+  if (first !== store.planStartDate) store.planFromTime = ''
+  store.planStartDate = first
+  store.planEndDate = first === last ? null : last
+}
+
 // 예약 칸(조건 fixed + 초안의 고정 칸)의 일차를 days만큼 뒤로
 function shiftFixedDays(store, days) {
   const fixed = []
@@ -43,7 +64,7 @@ function shiftFixedDays(store, days) {
     fixed.push({ ...item, day: (item.day || 1) + days })
   }
   store.planConditions = { ...store.planConditions, fixed }
-  for (const stop of store.draft.stops) {
+  for (const stop of store.draft ? store.draft.stops : []) { // 초안이 아직 없을 수도 있어요
     if (stop.fixed) stop.day = (stop.day || 1) + days
   }
 }

@@ -61,11 +61,12 @@ final class CafeStay {
     }
 
     /**
-     * 예약(fixedStop) 바로 앞 칸이 카페이고 여유가 KEEP_SLACK_MIN(5분) 이상이면 true:
+     * 예약(fixedStop) 바로 앞 칸이 카페이고 늦지 않으면(여유 0분 이상) true:
      * 카페 머묾을 예약에 맞춰 넣은 계획대로라 "여유가 얼마 없어요" 경고를 안 띄움 (그 밖의 칸·계정은 경고 기준 그대로)
+     * 11/29: 예전엔 여유 5분 이상만 봐서, 계산이 1분 어긋나 4분이 되면 계획대로인데도 "여유 4분뿐"이 떴어요
      */
     static boolean isFittedBefore(List<Stop> todayStops, Stop fixedStop, Integer slack) {
-        if (todayStops == null || fixedStop == null || slack == null || slack < KEEP_SLACK_MIN) {
+        if (todayStops == null || fixedStop == null || slack == null || slack < 0) {
             return false;
         }
         int index = todayStops.indexOf(fixedStop);

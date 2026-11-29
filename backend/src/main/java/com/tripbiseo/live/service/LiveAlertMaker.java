@@ -211,7 +211,9 @@ public class LiveAlertMaker {
         if (eta == null || context.getLeaveAt() == null || fixedStop.getTime() == null) {
             return context.getSlack() != null && context.getSlack() <= LEAVE_NOW_SLACK_MIN; // 이동 분을 모르면 일반 계정과 같은 기준
         }
-        int travel = Math.max(0, eta - context.getLeaveAt());
+        // 11/29: 계획 출발 시각이 이미 지났으면 eta는 "지금 + 이동"이라, 계획 출발이 아니라 지금부터 빼야 해요
+        //   (예: 계획 11:00, 지금 12:45, eta 13:32 → 이동 47분. 예전엔 152분으로 두 번 세서 여유 88분인데 "늦어요"가 떴어요)
+        int travel = Math.max(0, eta - Math.max(context.getLeaveAt(), context.getNow()));
         int slackIfLeaveNow = Geo.toMinutes(fixedStop.getTime()) - (context.getNow() + travel);
         return slackIfLeaveNow <= LEAVE_NOW_SLACK_MIN;
     }

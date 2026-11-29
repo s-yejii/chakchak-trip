@@ -12,7 +12,7 @@ import { useReplanStore } from '@/stores/replan'
 import { imageFor } from '@/utils/mapView'
 import { toDuration } from '@/utils/time'
 import { showToast } from '@/utils/toast'
-import { shareTrip } from '@/utils/tripShare'
+import { prepareShare, shareTrip } from '@/utils/tripShare'
 
 const UNDO_CHECK_MS = 15000 // 15초마다 되돌리기 버튼을 숨길지(5분 지났는지) 다시 봐요
 
@@ -27,6 +27,7 @@ let undoTimer = null
 onMounted(async () => {
   undoTimer = setInterval(() => (canUndo.value = replan.canUndo()), UNDO_CHECK_MS)
   if (!replan.applied) return
+  prepareShare(replan.tripId) // 11/29 시연 계정: 카톡 공유를 미리 준비 (누르면 바로 열리게)
   loadPhotos()
   try {
     after.value = await getLiveStatus(replan.tripId, replan.position.lat, replan.position.lng)

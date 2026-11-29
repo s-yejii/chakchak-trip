@@ -73,6 +73,7 @@ function onScroll() {
       best = i
     }
   })
+  if (!props.cards[best]) return // 11/29: 일정을 아직 못 받아 카드가 비었을 때 스크롤되면 오류가 났어요
   emit('scrolled', props.cards[best].no)
 }
 

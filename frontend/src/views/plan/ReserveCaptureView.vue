@@ -8,7 +8,8 @@ import { fitYearToTrip } from '@/utils/captureYear'
 import ScanOverlay from '@/components/plan/ScanOverlay.vue'
 import { useTripStore } from '@/stores/trip'
 import { setAutoAreaFrom } from '@/utils/planArea'
-import { isBeforeWhenStep, stretchTripTo } from '@/utils/reserveDates'
+import { fitTripToReserves, isBeforeWhenStep, stretchTripTo } from '@/utils/reserveDates'
+import { devMode } from '@/utils/devMode'
 import { goBack } from '@/utils/back'
 import { todayText } from '@/utils/dates'
 import { showToast } from '@/utils/toast'
@@ -168,8 +169,10 @@ function add() {
   const conditions = store.planConditions || {}
   const fixed = conditions.fixed || []
   store.planConditions = { ...conditions, fixed: [...fixed, { name: placeName, time: time.value, day }] }
+  // 11/29 시연 계정: 언제 만들든 가장 이른 예약 날 = 1일차가 되게 여행 기간을 예약에 맞춤 (예전 날짜가 남아 7·8일차가 되던 문제)
+  if (devMode.isOn && isBeforeWhenStep(store)) fitTripToReserves(store)
   if (found.value) setAutoAreaFrom(store, { address: found.value.address, lat: found.value.lat, lng: found.value.lng })
-  showToast(dayLabelOf(day) + placeName + ' ' + time.value + ' 고정했어요')
+  showToast(dayLabelOf(dayOfTrip(date.value) || day) + placeName + ' ' + time.value + ' 고정했어요')
   goBack('/plan/info')
 }
 </script>
