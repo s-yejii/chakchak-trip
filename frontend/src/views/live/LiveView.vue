@@ -18,7 +18,7 @@ import { useLiveTrip } from '@/utils/useLiveTrip'
 import { imageFor } from '@/utils/mapView'
 import { toDuration, toMinutes, toTime } from '@/utils/time'
 import { showToast } from '@/utils/toast'
-import { shareTrip } from '@/utils/tripShare'
+import { prepareShare, shareTrip } from '@/utils/tripShare'
 import { goBack } from '@/utils/back'
 import { rememberAlert, shouldOpenAlert } from '@/utils/alertMemory'
 import { finishTrip, getTripPhotos, skipStop, updateStop } from '@/api/trips'
@@ -600,6 +600,7 @@ watch(() => live.trip.value, async (trip) => {
   if (trip.id === photosTripId && !isNewStops) return
   photosTripId = trip.id
   photosNames = names
+  prepareShare(trip.id) // 11/29 시연 계정: 카톡 공유를 미리 준비 (누르면 바로 열리게)
   photos.value = await getTripPhotos(trip.stops).catch(() => ({}))
 }, { immediate: true })
 // 그 장소 사진, 없으면 분류 기본 그림
