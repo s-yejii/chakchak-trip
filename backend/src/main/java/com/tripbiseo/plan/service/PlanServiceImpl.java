@@ -533,6 +533,23 @@ public class PlanServiceImpl implements PlanService {
         response.setTitle(makePeriodTitle(place, days));
     }
 
+    /**
+     * 시연 일정 칸의 장소 번호가 이 DB에 없으면 비움 (11/29).
+     * 예: 동서울 사진 행(demo-dongseoul-terminal)이 없는 새 서버 DB면, 번호를 그대로 두면 여행 저장이 외래 키로 실패해요
+     */
+    private void clearMissingPlaceIds(PlanGenerateResponse demo) {
+        for (Stop stop : demo.getStops()) {
+            if (stop.getPlaceId() == null) {
+                continue;
+            }
+            try {
+                placeService.getPlace(stop.getPlaceId()); // 없으면 404 예외
+            } catch (RuntimeException e) {
+                stop.setPlaceId(null);
+            }
+        }
+    }
+
     /** 지역 이름 + 기간: "서울 1박 2일", "문래동 하루" */
     private String makePeriodTitle(String place, int days) {
         return place + (days <= 1 ? " 하루" : " " + (days - 1) + "박 " + days + "일");
@@ -661,6 +678,7 @@ public class PlanServiceImpl implements PlanService {
         // 11/19 피드백: 고정 제목("아카데미 동기 서울 1박 2일")이 짜고 친 것처럼 보여서, 일반 계정과 같은 규칙(지역 + 기간)으로
         int demoDays = (int) ChronoUnit.DAYS.between(LocalDate.parse(demo.getStartDate()), LocalDate.parse(demo.getEndDate())) + 1;
         demo.setTitle(makePeriodTitle(DEMO_REGION, demoDays)); // 11/29 주형: 예약 가게가 있는 구(강남구)가 아니라 시연 지역 이름으로 고정
+        clearMissingPlaceIds(demo);
         planVerifier.addVerifyNotes(demo); // 시연 일정도 진짜 DB 값으로 확인 줄 (11/13)
         return demo;
     }

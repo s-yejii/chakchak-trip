@@ -592,9 +592,14 @@ const fixedBadge = computed(() => {
 // 여행마다 한 번만 받아 두고 다시 써요
 const photos = ref({})
 let photosTripId = null
+let photosNames = '' // 11/29 시연 계정: 사진을 받은 칸 이름들 (여행 중에 새로 넣은 공간갑·스시이세이도 사진이 나오게)
 watch(() => live.trip.value, async (trip) => {
-  if (!trip || !trip.stops || trip.id === photosTripId) return
+  if (!trip || !trip.stops) return
+  const names = trip.stops.map((stop) => stop.name).join('|')
+  const isNewStops = devMode.isOn && names !== photosNames // 시연 계정만: 같은 여행이어도 칸이 바뀌면 다시 받음
+  if (trip.id === photosTripId && !isNewStops) return
   photosTripId = trip.id
+  photosNames = names
   photos.value = await getTripPhotos(trip.stops).catch(() => ({}))
 }, { immediate: true })
 // 그 장소 사진, 없으면 분류 기본 그림

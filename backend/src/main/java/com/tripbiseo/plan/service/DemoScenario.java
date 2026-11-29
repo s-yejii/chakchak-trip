@@ -43,6 +43,7 @@ public class DemoScenario {
     private static final String LUNCH_NAME = "스시도";
     private static final String LUNCH_TIME = "12:30"; // 2일차 점심 예약 (늦잠으로 지각하는 곳)
     private static final String BUS_NAME = "동서울종합터미널";
+    private static final String BUS_PLACE_ID = "demo-dongseoul-terminal"; // 11/29: 사진 있는 장소 행(db/01_common.sql ① 11/19)에 이어서 터미널 사진이 나오게
     private static final String BUS_TIME = "16:40"; // 2일차 고속버스 예약 (앱 쓰는 사람이 지방 집으로, 11/12 최종 시나리오). 11/15: 한강버스 시간표에 맞춰 16:00 → 16:40
     private static final double BUS_LAT = 37.5343935; // DB에 터미널이 없어 같은 건물(강변역로 50) 가게 좌표 (11/12)
     private static final double BUS_LNG = 127.0940622;
@@ -96,7 +97,7 @@ public class DemoScenario {
         { 1, "21:30", STAY_NAME, STAY_PLACE_ID, "숙소", STAY_LAT, STAY_LNG, 30, false, "숙소 · 다음 날 여기서 출발", null },
         { 2, "10:00", STAY_NAME, STAY_PLACE_ID, "숙소", STAY_LAT, STAY_LNG, 60, false, "체크아웃 11:00 · 지하철로 강남", null },
         { 2, "12:30", "스시도", "naver-1008521969", "일식당", 37.4952278, 127.0850148, 90, true, "점심 예약 5명 · 숙소에서 대중교통 약 65분 · 점심 뒤 해산", null },
-        { 2, BUS_TIME, BUS_NAME, null, "버스터미널", BUS_LAT, BUS_LNG, 30, true, "고속버스 16:40 출발 · 넘기면 놓침 · 스시도에서 대중교통 약 31분", null },
+        { 2, BUS_TIME, BUS_NAME, BUS_PLACE_ID, "버스터미널", BUS_LAT, BUS_LNG, 30, true, "고속버스 16:40 출발 · 넘기면 놓침 · 스시도에서 대중교통 약 31분", null },
     };
 
     // 비 예보(시연 고정): 2일차 13:00부터 비 → 일정 짤 때 알려 주고 [반영하기]를 누르면 2일차를 이 순서로 (11/08 주형: 날씨는 돌발 아님)

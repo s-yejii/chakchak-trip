@@ -102,7 +102,8 @@ public class PlacePhotoServiceImpl implements PlacePhotoService {
     // ---------------------------------------------------------------- 도우미
 
     private List<PlacePhoto> findImages(TripPhotoRequest stop) {
-        String cacheKey = stop.getName() + "/" + guOf(stop.getAddress());
+        // 11/29: 장소 번호도 열쇠에 넣어요. 번호 없는 옛 칸의 "사진 없음"이 번호 있는 새 칸에도 쓰여 동서울 사진이 안 나왔어요
+        String cacheKey = stop.getPlaceId() + "/" + stop.getName() + "/" + guOf(stop.getAddress());
         synchronized (imageCache) {
             if (imageCache.containsKey(cacheKey)) {
                 return imageCache.get(cacheKey);

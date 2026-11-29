@@ -34,10 +34,14 @@ export const searchPlaces = (q, lat, lng) => {
   return get('/places/search?' + params)
 }
 // 한 일정의 칸들 사진 (같은 사진 안 겹침). 칸마다 이름으로 찾아서 장소 번호가 없는 칸도 돼요. 돌려받는 건 { 칸 이름: 사진 주소 }
+const PHOTO_CHUNK = 12 // POST /places/photos/trip 한 번에 보내는 칸 수 (서버 MAX_IDS와 같음)
 export async function getTripPhotos(stops) {
   const list = stops.map((stop) => ({ key: stop.name, name: stop.name, address: stop.address, placeId: stop.placeId, category: stop.category, lat: stop.lat, lng: stop.lng }))
   const map = {}
-  for (const photo of await post('/places/photos/trip', list)) map[photo.placeId] = photo.imageUrl
+  // 서버는 한 번에 12칸까지만 찾아서, 12칸씩 나눠 불러요 (11/29: 시연 여행이 13칸이 되면 맨 뒤 동서울 사진이 잘렸어요)
+  for (let start = 0; start < list.length; start += PHOTO_CHUNK) {
+    for (const photo of await post('/places/photos/trip', list.slice(start, start + PHOTO_CHUNK))) map[photo.placeId] = photo.imageUrl
+  }
   return map
 }
 export const getPlacePhotos = (placeIds) => get('/places/photos?ids=' + placeIds.map(encodeURIComponent).join(','))
