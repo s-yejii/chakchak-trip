@@ -13,7 +13,7 @@ import { addDays } from '@/utils/dates'
 import { appNow, clearCommand, devMode, ensureDemoFlow, INCIDENT_STORE_KEY, syncClock } from '@/utils/devMode'
 import { toMinutes, toTime } from '@/utils/time'
 import { showToast } from '@/utils/toast'
-import { boatChecking, boatFixedId, boatPending, demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
+import { boatChecking, boatFixedId, boatPending, demoRide, demoRoute, demoStops } from '@/utils/demoRoute'
 import { incidentClockMin, isBoardingPlace, lateMinutesFor, planDeparture } from '@/utils/departure'
 
 const props = defineProps({
@@ -105,7 +105,6 @@ async function goNext() {
   if (isBusy.value) return
   for (let i = 0; i < BOAT_WAIT_TRIES && boatChecking.value; i++) await wait(BOAT_WAIT_MS) // 11/17: 배를 묻는 중이면 대답을 잠깐 기다림 (안 기다리면 배 팝업 전에 지하철로 떠났어요)
   if (boatPending.value) return showToast('배로 갈지 먼저 골라 주세요') // 11/17: 출발 전 한강버스 카드를 고르기 전엔 안 떠남
-  if (restAsk.value) return showToast('가운데 카드에서 먼저 골라 주세요') // 11/17: 카페 들를지 고르기 전엔 안 떠남
   isBusy.value = true
   try {
     await moveToNext()
@@ -344,30 +343,9 @@ async function busDown(current, from) {
   await setClock(date, departMin + setup.busDownMin)
   await props.live.placeAt(setup.busDownLat, setup.busDownLng, true) // 장소 칸은 아니고 버스에서 내린 자리 (다음 [다음 장소로]는 여기서 출발)
   await props.live.refresh()
-  // 11/29 피드백: 예상보다 빨리 내려왔으니 내린 자리에서 바로 "○○까지 N분 남아요 · 근처 카페" 카드 (가는 길 중간 대신)
-  const list = orderedStops()
-  const next = list[list.findIndex((stop) => stop.id === current.id) + 1] // 다시 읽은 일정이라 같은 칸도 새 객체예요 → id로 찾음
-  if (next) await askRestOnWay(next, setup.busDownLat, setup.busDownLng)
+  // 11/30 ④ 시나리오 변경: 내린 자리에서 "○○까지 N분 남아요" 카드를 띄우지 않아요
+  //   발표자가 [어디 갈까?]에 "주변 디저트가 맛있고 조용한 카페"를 물어 공간갑을 넣어요 (서버 PlaceAskServiceImpl이 시연 계정 결과에 공간갑을 넣음)
 }
-
-// 예약까지 여유가 REST_ASK_MIN 이상이면 가운데 카드 "○○까지 N분 남아요"
-//   → 그 자리에서 멈추고(시계도), [근처 카페 보기]로 예약 가게 근처 카페를 골라 넣어요. [이대로 갈게요]면 다시 [다음 장소로]로 이어서 감. 한 예약에 한 번만
-//   11/29 피드백: 1일차 팔각정에서 버스로 내려온 자리(busDown 끝)에서만 띄워요. 예전엔 예약 가는 길 중간마다 떠서 2일차 스시이세이 가는 버스에서도 떴어요
-const REST_ASK_MIN = 30
-async function askRestOnWay(next, lat, lng) {
-  if (!next.fixed || isIncidentDone('rest-' + next.id) || distanceMeters({ lat, lng }, next) <= NEAR_NEXT_M) return false
-  await props.live.placeAt(lat, lng, false)
-  const fixed = props.live.status.value && props.live.status.value.fixed
-  if (!fixed || fixed.name !== next.name || fixed.slackMin < REST_ASK_MIN) return false
-  markIncidentDone('rest-' + next.id)
-  demoRoute.value = null
-  await setSpeed(0)
-  restAsk.value = { name: fixed.name, slackMin: fixed.slackMin }
-  return true
-}
-watch(restAsk, (value, old) => {
-  if (old && !value) setSpeed(STAY_SPEED) // 카드에서 골랐으면 시계 다시 흐름
-})
 
 // ---- 11/16 장면 3 뒤: 한강버스 카드 [배 타고 갈게요] (시연 계정만) ----
 // 숙소 → 탈 선착장(대중교통) → 강을 따라 배(선착장 순서대로) → 내린 선착장에서 쉬기 → 버스로 예약한 가게. 시계도 카드 시각대로

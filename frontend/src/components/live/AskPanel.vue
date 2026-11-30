@@ -21,7 +21,6 @@ import * as api from '@/api/trips'
 import { distanceMeters } from '@/utils/geo'
 import { loadPhotos, photoFor } from '@/utils/placePhoto'
 import { loadChat, saveChat } from '@/utils/askChat'
-import { devMode } from '@/utils/devMode'
 import '@/assets/css/live-panel.css' // 지도 위 패널 생김새 (근처 찾기·비슷한 가게와 같이)
 
 const props = defineProps({
@@ -33,32 +32,7 @@ const props = defineProps({
   chatKey: { type: String, default: 'demo' }, // 대화를 남길 이름 (utils/askChat.js chatKey: 여행 id + 시작 날짜)
   initialDraft: { type: String, default: '' }, // 열 때 입력칸에 미리 넣을 질문 (시연 "고기집 가는 길에 카페")
   planned: { type: Array, default: () => [] }, // 지금 있는 곳·남은 일정의 장소 id (이미 일정에 있으면 [일정에 넣기] 대신 '일정에 있어요')
-  cafeNear: { type: Object, default: null }, // 열자마자 이 곳 { name, lat, lng } 근처 카페를 바로 찾아요 ("시간이 남아요" 카드의 [근처 카페 보기])
 })
-const CAFE_NEAR_M = 200 // 1단계 반경 200m (걸어서 3분쯤): 예약 가게 바로 근처부터 찾아요
-const CAFE_WIDE_M = 500 // 2단계: 그 안에 없으면 500m (걸어서 7분쯤)
-const CAFE_FAR_M = 1000 // 3단계, 시연 계정(개발자 모드)만: 그래도 없으면 1km (걸어서 15분쯤). 동서울 터미널 500m 안엔 DB 카페가 없어서
-const CAFE_CATEGORY = '카페'
-// 예약 가게 근처 카페 찾기: AI 말 이해를 거치지 않고 바로 반경으로 추천해요
-//   (AI에게 "가는 길에 들를 곳"을 물으면 펍을 골라서)
-async function showCafesNear(place) {
-  addMessage({ role: 'me', text: place.name + ' 근처 카페' })
-  const reply = addMessage({ role: 'ai', text: '', isTyping: true })
-  isBusy.value = true
-  try {
-    let res = await api.askRecommend(props.tripId, place.lat, place.lng, CAFE_NEAR_M, CAFE_CATEGORY, [])
-    if (!res.places.length) res = await api.askRecommend(props.tripId, place.lat, place.lng, CAFE_WIDE_M, CAFE_CATEGORY, [])
-    if (!res.places.length && devMode.isOn) res = await api.askRecommend(props.tripId, place.lat, place.lng, CAFE_FAR_M, CAFE_CATEGORY, [])
-    const notFound = devMode.isOn ? place.name + ' 근처에 쉬어 갈 카페가 없어요 · 그대로 가도 괜찮아요' : place.name + ' 근처에 지금 열려 있는 카페를 찾지 못했어요'
-    const text = res.places.length ? place.name + ' 근처 카페 ' + res.places.length + '곳이에요 · 골라서 일정에 넣으면 예약 5분 전에 도착하게 맞춰요'
-                                   : notFound
-    showPlaces(reply, text, res.places, null, place.name + ' 근처 카페')
-  } catch (e) {
-    finishReply(reply, e.message)
-  } finally {
-    isBusy.value = false
-  }
-}
 const SCROLL_END_MS = 120 // 카드 줄을 넘기다 0.12초 멈추면 맨 왼쪽 카드를 골라요
 const THINK_MS = 500 // 가짜 모드: AI가 생각하는 것처럼 0.5초 기다려요
 // 부모(LiveView)에게 알리는 것
@@ -91,9 +65,6 @@ watch(messages, () => saveChat(props.chatKey, messages.value), { deep: true })
 
 // 패널을 열면: 대화 맨 아래로 내리고, 마지막으로 찾은 결과를 지도에 다시 보여 줘요
 onMounted(() => {
-  // 시연 계정만: "근처 카페 보기"로 열면 지난 대화(다른 날·다른 예약의 카페 카드)는 지우고 새로 찾아요
-  if (props.cafeNear && isServer.value && devMode.isOn) messages.value = []
-  if (props.cafeNear && isServer.value) showCafesNear(props.cafeNear)
   scrollThreadToEnd()
   for (let i = messages.value.length - 1; i >= 0; i--) {
     if (messages.value[i].places && messages.value[i].places.length) {
