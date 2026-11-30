@@ -79,6 +79,17 @@
     LIMIT #{limit}
   </select>
 
+  <!-- 일정 만들기 후보 (11/30): 3km 원 대신 구 경계(seoul_gu) 안에서 한 종류만. geom이 geography라 geometry로 바꿔 비교 -->
+  <select id="selectKindPlaceListInGu" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>, ST_Distance(geom, <include refid="basePoint"/>) AS distance
+    FROM retrip_place
+    WHERE ST_Intersects(geom::geometry, (SELECT g.geom FROM seoul_gu g WHERE g.name = #{gu}))
+      AND (<include refid="kindCase"/>) = #{kind}
+      AND COALESCE(rating, 4.0) &gt;= 3.0
+    ORDER BY <include refid="adjustedRating"/> DESC
+    LIMIT #{limit}
+  </select>
+
   <!-- 일정 만들기 후보: 주소나 이름에 지역 이름이 들어간 곳, 관광지(tour·sample) 먼저, 보정 평점 순 -->
   <select id="selectAreaPlaceList" resultType="com.tripbiseo.trip.dto.Place">
     SELECT <include refid="placeColumns"/>
