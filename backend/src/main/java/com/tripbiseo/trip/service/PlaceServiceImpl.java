@@ -142,6 +142,12 @@ public class PlaceServiceImpl implements PlaceService {
         return placeMapper.selectKindPlaceList(lat, lng, radius, kind, limit);
     }
 
+    /** 구 경계 안 한 종류 장소, 보정 평점 순 (11/30) */
+    @Override
+    public List<Place> getKindPlaceListInGu(double lat, double lng, String gu, String kind, int limit) {
+        return placeMapper.selectKindPlaceListInGu(lat, lng, gu, kind, limit);
+    }
+
     /** 지역 이름이 들어간 장소, 보정 평점 순 */
     @Override
     public List<Place> getAreaPlaceList(String region) {

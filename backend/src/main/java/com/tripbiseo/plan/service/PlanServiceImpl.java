@@ -1017,8 +1017,12 @@ public class PlanServiceImpl implements PlanService {
             planCandidateFinder.addAreas(candidates, conditions, kinds);
             addDongNote(conditions, notes);
         } else if (conditions.getAreaLat() != null) {
-            planCandidateFinder.addKinds(candidates, conditions.getAreaLat(), conditions.getAreaLng(), conditions.getAreaType(), kinds);
             String guName = guNameOf(region);
+            if ("gu".equals(conditions.getAreaType()) && guName != null) { // 11/30: 구면 구 경계 안에서
+                planCandidateFinder.addKindsInGu(candidates, conditions.getAreaLat(), conditions.getAreaLng(), guName, kinds);
+            } else {
+                planCandidateFinder.addKinds(candidates, conditions.getAreaLat(), conditions.getAreaLng(), conditions.getAreaType(), kinds);
+            }
             if ("gu".equals(conditions.getAreaType()) && guName != null) {
                 planCandidateFinder.keepInGu(candidates, guName); // 고른 구 밖 가게는 뺌 (꼭 갈 곳·예약은 이 뒤에 더해져서 안 빠짐)
             }

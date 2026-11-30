@@ -30,6 +30,7 @@
 | `db/22_retrip_tour_6gu.sql` | 같은 6개 구 TourAPI 관광지(12)·문화시설(14) 391곳 (11/15) | DB 총괄 |
 | `db/23_retrip_cleanup_6gu.sql` | 21·22 정제: 폐업·애매 업종 삭제, 일정 칸이 쓰는 폐업 4곳은 표시만, 스시이세이 주소·업종, 08 규칙 다시 적용 (11/15). 빈 영업시간 10곳 채움 (11/16) | DB 총괄 |
 | `db/24_hangang_bus.sql` | 한강버스 선착장 8곳(`retrip_place`, `source='hangang'`) + 운항 시간표 `hangang_bus_time` (11/15) | DB 총괄 |
+| `db/25_seoul_gu.sql` | 서울 구 25개 경계 `seoul_gu` (`frontend/public/geo/seoul-gu.json` 그대로, 통계청 SGIS). 일정 만들기 후보를 구 경계 안에서 찾을 때 씀. 표가 없으면 예전 3km로 돌아감 (11/30) | ② |
 | `db/15_after.sql` | ⑤ 테이블 | ⑤ |
 | `db/90_test_data.sql` | 테스트 계정(tripuser / tripuser1234)·샘플 여행 | DB 총괄 |
 | `db/91_drop_old.sql` | 예전 DB에서 안 쓰는 테이블 정리 (예전 DB만 한 번) | DB 총괄 |
@@ -65,6 +66,7 @@
 | ① | `trip_share` | 일정 공유 링크 (로그인 없이 보는 `/s/{code}`) | `trip` 읽기(JOIN) | 있음 (11/16) |
 | ② | `trip_chat` | 대화 기록 | ③④는 ② 메서드로 저장 | 있음 |
 | ② | `pack_item` | 챙길 것 | | 만들 예정 (여유) |
+| ② | `seoul_gu` | 서울 구 25개 경계 (MultiPolygon, GIST 인덱스) | ③ 읽기 (일정 후보) | 있음 (11/30) |
 | ③ | `theme`, `theme_stop` | 테마 코스 | ② 읽기 | 만들 예정 |
 | ③ | `vector_store` | RAG 임베딩 (768차원) | | 만들 예정 (여유) |
 | ③ | `my_place` | 내 장소 (친구 소식·장소 상세에서 저장한 곳) | ① 마이 화면에서 읽기 | 만들 예정 (11/06, 확인 필요) |

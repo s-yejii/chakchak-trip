@@ -151,6 +151,29 @@ public class PlanCandidateFinder {
         }
     }
 
+    /** 고른 구 경계(seoul_gu) 안에서 고른 종류마다 평점 순 (11/30: 3km 원이면 옆 구가 섞이고 큰 구 끝은 빠졌어요) */
+    public void addKindsInGu(Map<String, Place> candidates, double lat, double lng, String guName, List<String> kinds) {
+        int foundCount = 0;
+        try {
+            for (String kind : kinds) {
+                int limit = SIGHT_KINDS.contains(kind) ? SIGHT_KIND_LIMIT : KIND_LIMIT;
+                List<Place> places = placeService.getKindPlaceListInGu(lat, lng, guName, kind, limit);
+                foundCount += places.size();
+                addAll(candidates, places, limit);
+            }
+        } catch (DataAccessException e) { // seoul_gu 표가 없는 DB → 아래에서 3km 원으로
+            foundCount = 0;
+        }
+        if (foundCount == 0) { // 표가 없거나 그 구 이름이 표에 없으면 예전처럼 3km 원 (0곳으로 실패하지 않게)
+            log.info("구 경계로 장소를 찾지 못해 3km 원으로 찾음: {}", guName);
+            addKinds(candidates, lat, lng, "gu", kinds);
+            return;
+        }
+        if (kinds.contains(TOUR_KIND)) {
+            addSights(candidates, lat, lng);
+        }
+    }
+
     /** 직접 고르기 지도에 보여 줄 장소: 종류별 평점 순. 들를 곳이 모자라면 카카오로 보충 */
     public List<Place> findKindPlaces(double lat, double lng, String kind) {
         Map<String, Place> found = newCandidates();
@@ -162,7 +185,7 @@ public class PlanCandidateFinder {
     public void addAreas(Map<String, Place> candidates, PlanConditions conditions, List<String> kinds) {
         Set<String> dongPlaceIds = new HashSet<>();
         for (PlanArea area : conditions.getAreas()) {
-            addKinds(candidates, area.getLat(), area.getLng(), "gu", kinds);
+            addKindsInGu(candidates, area.getLat(), area.getLng(), area.getName(), kinds); // 11/30: 구 경계 안
             for (PlanDong dong : area.getDongs() == null ? List.<PlanDong>of() : area.getDongs()) {
                 addDongPlaces(candidates, dong, dongPlaceIds);
             }
