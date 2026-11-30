@@ -16,6 +16,7 @@ const props = defineProps({
   focus: { type: Object, default: null },       // 지도 핀을 누르면 { no, at } → 그 카드를 가운데로 (at = 누른 시각, 같은 핀을 또 눌러도 값이 바뀌게)
   showEnd: { type: Boolean, default: false },   // 맨 끝에 "여행 끝내기" 카드
   isDayEnd: { type: Boolean, default: false },  // 여러 날 여행의 마지막 날이 아니면 끝 카드를 "내일 계속해요"로
+  endFocus: { type: Boolean, default: false },  // 여행을 다 마치면 true → 끝 카드("나를 눌러줘!")를 가운데로 넘기고 통통 튀게
 })
 const emit = defineEmits(['pick', 'seg', 'scrolled', 'end'])
 
@@ -173,6 +174,23 @@ function centerCard(no, done) {
   }, RETURN_SCROLL_MS)
 }
 
+// 여행을 다 마치면 끝 카드(트리피)를 가운데로. 손으로 다시 넘기기 전까지 지금 카드로 안 돌아가요
+const endButton = ref(null)
+function centerEndCard() {
+  if (!props.endFocus || !endButton.value || !box.value) return
+  isHeld = true
+  clearTimeout(backTimer)
+  isReturning = true
+  box.value.scrollTo({ left: endButton.value.offsetLeft - (box.value.clientWidth - endButton.value.offsetWidth) / 2, behavior: 'smooth' })
+  setTimeout(() => {
+    isReturning = false
+  }, RETURN_SCROLL_MS)
+}
+watch(() => props.endFocus, async () => {
+  await nextTick()
+  centerEndCard()
+})
+
 // 카드를 누르면 그 카드를 가운데로 옮기고 부모에게 알려요
 function onCardClick(card) {
   isHeld = true
@@ -196,6 +214,7 @@ onMounted(() => {
     movedByCode = true
     box.value.scrollLeft = el.offsetLeft - (box.value.clientWidth - el.offsetWidth) / 2
   }
+  centerEndCard() // 이미 다 마친 여행을 다시 열었으면 끝 카드로
 })
 </script>
 
@@ -235,7 +254,7 @@ onMounted(() => {
     <!-- 여행 끝내기 카드: 마지막 카드 뒤 점선 끝에 말풍선(왼쪽) + 깃발 든 트리피(오른쪽). 누르면 부모가 한 번 더 물어봐요 -->
     <template v-if="showEnd">
       <span class="end-trail" aria-hidden="true"></span>
-      <button type="button" class="trippie-end" :aria-label="isDayEnd ? '오늘 일정 끝, 내일 계속해요' : '여행 끝내기'" @click="emit('end')">
+      <button ref="endButton" type="button" class="trippie-end" :class="{ 'is-call': endFocus && !isDayEnd }" :aria-label="isDayEnd ? '오늘 일정 끝, 내일 계속해요' : '여행 끝내기'" @click="emit('end')">
         <span v-if="isDayEnd" class="trippie-end__bubble"><span class="trippie-end__sub">오늘 일정 끝!</span><b class="trippie-end__main">내일 계속해요</b></span>
         <span v-else class="trippie-end__bubble"><span class="trippie-end__sub">여행을 마쳤으면</span><b class="trippie-end__main">나를 눌러줘!</b></span>
         <img src="/img/trippie-flag.webp" alt="" class="trippie-end__img" aria-hidden="true" />
@@ -303,5 +322,8 @@ onMounted(() => {
 /* 트리피 그림 (착착트립 깃발 든 전신, 확인 창에서도 같이 씀) */
 .trippie-end__img { flex: none; width: 160px; height: 132px; object-fit: contain; -webkit-user-drag: none; transform-origin: 30% 100%; animation: trippieBob 2.6s ease-in-out infinite; }
 @keyframes trippieBob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-@media (prefers-reduced-motion: reduce) { .trippie-end__img { animation: none; } }
+/* 여행을 다 마쳤을 때: 말풍선이 통통 튀며 "나를 눌러줘!"를 알려요 */
+.trippie-end.is-call .trippie-end__bubble { animation: trippieCall 1.2s ease-in-out infinite; }
+@keyframes trippieCall { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .trippie-end__img, .trippie-end.is-call .trippie-end__bubble { animation: none; } }
 </style>

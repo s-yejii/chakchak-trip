@@ -32,7 +32,6 @@ import KakaoMap from '@/components/common/KakaoMap.vue'
 import LiveCards from '@/components/live/LiveCards.vue'
 import DevDot from '@/components/live/DevDot.vue'
 import DemoDrive from '@/components/live/DemoDrive.vue'
-import TripEndSheet from '@/components/live/TripEndSheet.vue'
 import LostFixedCard from '@/components/live/LostFixedCard.vue'
 import HangangBusOption from '@/components/plan/HangangBusOption.vue' // ③의 출발 전 한강버스 제안
 import { closeLiveNotice, liveBanner, removeLiveNotices, showLiveNotice } from '@/utils/liveBanner'
@@ -938,12 +937,12 @@ async function finish() {
 }
 
 // ------------------------------------------------------------ 여행 끝
-// 마지막 날의 마지막 칸에 도착하면: 끝 시트(총 지출) → "회고 보기"로 여행 끝내기
-//   고정 칸이 아니어도 띄워요 (마지막이 카페처럼 느슨한 칸이어도 여행이 끝나게)
-//   닫았거나 일찍 끝낼 때는 카드 줄 끝의 [여행 끝내기] 카드로
-const endStop = ref(null) // 끝 시트를 띄운 칸 { name, eta }
-let isEndShown = false // 닫아도 다시 안 띄움
-const isAskingEnd = ref(false) // [여행 끝내기] 카드를 눌러 한 번 더 묻는 중
+// 마지막 날의 마지막 칸에 도착하면: 카드 줄을 끝까지 넘겨 트리피 "여행을 마쳤으면 나를 눌러줘!"를 보여 줘요
+//   트리피를 누르면 마무리 창 → [회고 보러 가기]로 여행을 끝내고 앱 회고(/retro)로
+//   고정 칸이 아니어도 그래요 (마지막이 카페처럼 느슨한 칸이어도 여행이 끝나게)
+//   일찍 끝낼 때도 같은 트리피 카드로
+const isTripDone = ref(false) // 마지막 날 마지막 칸에 도착함 → 트리피 카드로 넘김
+const isAskingEnd = ref(false) // 트리피 카드를 눌러 한 번 더 묻는 중
 
 // 끝 카드(카드 줄 맨 끝 트리피)를 누름
 //   여러 날 여행의 마지막 날이 아니면 마무리 창 없이 "내일로 이어져요"만 알려 줘요
@@ -960,12 +959,11 @@ function confirmEnd() {
 }
 
 watch(status, () => {
-  if (isEndShown || !status.value || !live.trip.value) return
+  if (isTripDone.value || !status.value || !live.trip.value) return
   const last = status.value.stops[status.value.stops.length - 1]
   if (!last || (last.reach !== 'here' && last.reach !== 'done')) return
   if (!isLastDayStop(last.id)) return
-  isEndShown = true
-  endStop.value = { name: last.name, eta: status.value.now, time: last.time }
+  isTripDone.value = true
 })
 
 // 이 칸이 여행 마지막 날의 칸인지
@@ -1019,8 +1017,7 @@ function finishTour() {
       <DevDot @clock="live.refresh()" @gps="restartMoving" />
       <DemoDrive :live="live" /><!-- 시연 계정만: 작은 "다음 장소로" 버튼 (GPS 이동 + 시계 배속만 자동) -->
       <!-- 첫 안내(코치 마크): 처음 한 번만 트리피가 버튼을 하나씩 짚어 줘요. 패널·가운데 카드가 떠 있으면 미뤄요 -->
-      <LiveTour v-if="isTourOn && isReady && !adding && !asking && !isLostOpen && !isAskingEnd && !endStop" @finish="finishTour" />
-      <TripEndSheet v-if="endStop && live.trip.value" :trip="live.trip.value" :place-name="endStop.name" :arrived-at="endStop.eta" :planned-at="endStop.time" :is-busy="isFinishing" @finish="finish" @close="endStop = null" />
+      <LiveTour v-if="isTourOn && isReady && !adding && !asking && !isLostOpen && !isAskingEnd" @finish="finishTour" />
       <!-- 여행 끝내기 확인 창: 여행을 마친 트리피가 맞아 줘요 (위 그림 → 글 → 버튼) -->
       <template v-if="isAskingEnd">
         <div class="dim" style="z-index: 8" @click="isAskingEnd = false"></div>
@@ -1036,7 +1033,7 @@ function finishTour() {
           </div>
           <div class="modal__btns">
             <button type="button" class="btn btn--secondary btn--lg" @click="isAskingEnd = false">계속 여행</button>
-            <button type="button" class="btn btn--primary btn--lg" :disabled="isFinishing" @click="confirmEnd"><i class="ic i-flag" aria-hidden="true"></i>마무리하기</button>
+            <button type="button" class="btn btn--primary btn--lg" :disabled="isFinishing" @click="confirmEnd"><i class="ic i-flag" aria-hidden="true"></i>회고 보러 가기</button>
           </div>
         </section>
       </template>
@@ -1199,7 +1196,7 @@ function finishTour() {
             </div>
 
             <button v-if="selectedMealFixed && !isLostOpen" type="button" class="btn btn--secondary btn--md" style="align-self: flex-start" @click="manualLostId = selectedMealFixed.id">못 가게 됐어요</button>
-            <LiveCards :cards="cards" :selected="selected" :auto-focus="devMode.isOn" :focus="cardFocus" @pick="pickCard" @seg="segCard = $event" @scrolled="onCardScrolled" show-end :is-day-end="!!nextDayNo" @end="onEndCard" />
+            <LiveCards :cards="cards" :selected="selected" :auto-focus="devMode.isOn" :focus="cardFocus" @pick="pickCard" @seg="segCard = $event" @scrolled="onCardScrolled" show-end :is-day-end="!!nextDayNo" :end-focus="isTripDone" @end="onEndCard" />
 
             <p v-if="status.weather" class="t-cap live-event"><i class="ic ic--s i-info" aria-hidden="true"></i>{{ status.weather.time }}부터 비</p>
           </BottomSheet>
