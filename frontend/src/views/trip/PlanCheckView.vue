@@ -80,11 +80,11 @@ onMounted(() => {
 const isFromAi = computed(() => hasDraft.value && route.query.from === 'ai')
 // 저장 안 하고 나가기 전에 묻기 (11/19): 위 ← 버튼·폰 뒤로가기 모두 이 화면을 떠나기 직전에 여기를 거쳐요
 //   onBeforeRouteLeave: 이 화면에서 다른 화면으로 가기 직전에 불려요. false를 돌려주면 이동을 멈춰요 (폰 뒤로가기면 주소도 되돌림)
-//   안 묻는 경우: 초안이 없을 때, 저장하고 넘어갈 때, /plan/ 화면(편집·조건 바꾸기 등 일정 만들기 안)으로 갈 때
+//   안 묻는 경우: 초안이 없을 때, 저장하고 넘어갈 때, /plan/ 화면(편집·조건 바꾸기 등 일정 만들기 안)으로 갈 때, 장소 상세(지도 말풍선 >, 보고 돌아오면 초안 그대로)로 갈 때 (11/30)
 const leaveTo = ref(null) // 나가려던 곳 (값이 있으면 묻는 창이 떠 있음)
 let isLeaveOk = false // [나가기]를 눌렀거나 저장을 마쳤으면 다시 묻지 않음
 onBeforeRouteLeave((to) => {
-  if (isLeaveOk || !hasDraft.value || to.path.startsWith('/plan/')) return true
+  if (isLeaveOk || !hasDraft.value || to.path.startsWith('/plan/') || to.path === '/place') return true
   leaveTo.value = to.fullPath
   return false
 })
