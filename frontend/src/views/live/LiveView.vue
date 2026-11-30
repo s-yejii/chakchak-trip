@@ -991,14 +991,16 @@ function restartMoving() {
 
 // ------------------------------------------------------------ 처음 여행 안내
 // 이 브라우저에서 처음 여행 중 화면에 들어올 때 한 번만 보여요
+//   시연 계정은 여행마다 한 번씩 (리허설 때 본 기록이 폰에 남아서 발표 날 새 여행에서 안 뜨던 문제)
 //   지도·카드가 다 그려지게 0.8초 뒤에 시작해요
 //   주소에 ?tour=1을 붙이면 다시 보여요 (시연·촬영용)
 const TOUR_DELAY_MS = 800
 const isTourOn = ref(false)
+const tourTripId = () => (devMode.isOn ? live.tripId.value : null) // 본 기록을 여행별로 남길지
 
 watch(isReady, (ready) => {
   const isForced = pageRoute.query.tour === '1'
-  if (!ready || isTourOn.value || (!isForced && isTourDone())) return
+  if (!ready || isTourOn.value || (!isForced && isTourDone(tourTripId()))) return
   setTimeout(() => {
     fabOpen.value = false
     isTourOn.value = true
@@ -1007,7 +1009,7 @@ watch(isReady, (ready) => {
 
 function finishTour() {
   isTourOn.value = false
-  markTourDone()
+  markTourDone(tourTripId())
 }
 </script>
 
