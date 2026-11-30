@@ -39,6 +39,14 @@ public class AskSqlRunner {
         return sortLikeIds(placeAskMapper.selectAskedPlaceList(ids, situation.getRoute()), ids);
     }
 
+    /** 정해 둔 장소 id로 화면용 정보 읽기 (시연 계정 공간갑). AI SQL 실행과 같은 묻기 전용 계정으로 */
+    @Transactional(readOnly = true)
+    public List<AskedPlace> getPlaces(List<String> ids, String route) {
+        placeAskMapper.setRoleAskReader();
+        placeAskMapper.setStatementTimeout();
+        return placeAskMapper.selectAskedPlaceList(ids, route);
+    }
+
     /** 지도용 경로 띠 GeoJSON (경로 양옆 meters m). 가는 길이 없으면 null */
     public String getRouteBand(String route, int meters) {
         if (route == null) {

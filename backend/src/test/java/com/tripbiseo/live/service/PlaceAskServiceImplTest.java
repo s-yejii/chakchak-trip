@@ -25,6 +25,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.QueryTimeoutException;
 
 import com.tripbiseo.common.ai.AiService;
+import com.tripbiseo.common.dev.DevService;
 import com.tripbiseo.common.external.FoundLocation;
 import com.tripbiseo.common.external.LocationSearchClient;
 import com.tripbiseo.common.external.Route;
@@ -76,7 +77,7 @@ class PlaceAskServiceImplTest {
         locationSearchClient = mock(LocationSearchClient.class);
         placeAskService = new PlaceAskServiceImpl(liveTripReader, statusService, routeClient, aiService,
                 new SqlPromptMaker(), new SqlChecker(), askSqlRunner, placeService, new WalkRanker(routeClient),
-                mock(ReviewRagService.class), locationSearchClient);
+                mock(ReviewRagService.class), locationSearchClient, mock(DevService.class));
 
         when(liveTripReader.getOngoingTrip(anyLong(), anyLong(), any(), any())).thenReturn(makeTrip());
         when(statusService.getStatus(anyLong(), anyLong(), any())).thenReturn(makeStatus());

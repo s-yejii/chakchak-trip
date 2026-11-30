@@ -47,7 +47,7 @@ import LiveTour from '@/components/live/LiveTour.vue'
 import { isTourDone, markTourDone } from '@/utils/liveTour'
 import LinkAddSheet from '@/components/live/LinkAddSheet.vue'
 import { useReplanStore } from '@/stores/replan'
-import { boatFixedId, demoRide, demoRoute, demoStops, restAsk } from '@/utils/demoRoute'
+import { boatFixedId, demoRide, demoRoute, demoStops } from '@/utils/demoRoute'
 
 const MUTE_AGAIN_MIN = 10 // "그냥 갈게요" 뒤 이만큼 더 늦어지면 다시 알림
 const LEG_MODE = { walk: 'walk', transit: 'subway', car: 'taxi' } // 서버 이동 수단 → 카드 칩 아이콘
@@ -844,23 +844,7 @@ async function onLinkAdded(message) {
   await live.refresh()
 }
 
-// 장면 2 "시간이 남아요" 가운데 카드 (시연 계정만)
-//   버스에서 내린 뒤 예약까지 시간이 남으면 "근처 카페에서 쉬었다 갈까요?"를 물어요
-//   [근처 카페 보기] → AI 채팅을 열고 예약 가게 근처 카페를 바로 찾아요 ([어디 갈까?]로 물으면 지금 자리 근처 펍을 추천해서)
-//   가게 좌표가 없으면 질문만 채워서 열어요
-const askDraft = ref('')
-const askCafeNear = ref(null) // 열면 바로 이 예약 가게 근처 카페를 찾음 (AskPanel cafeNear)
-function findRestCafe() {
-  const name = restAsk.value ? restAsk.value.name : ''
-  const stop = (live.trip.value.stops || []).find((item) => item.name === name && item.lat != null)
-  restAsk.value = null
-  askCafeNear.value = stop ? { name: stop.name, lat: stop.lat, lng: stop.lng } : null
-  askDraft.value = stop ? '' : name + ' 근처 카페'
-  openAsk()
-}
-function keepGoing() {
-  restAsk.value = null
-}
+// [어디 갈까?] AI 채팅 열기
 function openAsk() {
   asking.value = true
   adding.value = false
@@ -919,7 +903,6 @@ function shownNo(stop) {
 }
 const SLOT_MAP_PADDING = { top: 110, right: 56, bottom: 440, left: 56 } // 아래 자리 고르기 시트만큼 비움
 function openSlotSheet(place) {
-  askCafeNear.value = null // 자리 고르기에서 뒤로 와도 카페를 다시 찾지 않고, 찾았던 목록을 그대로 보여요
   slotPlace.value = place
   slotPath.value = []
   slotIndex.value = 0
@@ -1008,14 +991,16 @@ function restartMoving() {
 
 // ------------------------------------------------------------ 처음 여행 안내
 // 이 브라우저에서 처음 여행 중 화면에 들어올 때 한 번만 보여요
+//   시연 계정은 여행마다 한 번씩 (리허설 때 본 기록이 폰에 남아서 발표 날 새 여행에서 안 뜨던 문제)
 //   지도·카드가 다 그려지게 0.8초 뒤에 시작해요
 //   주소에 ?tour=1을 붙이면 다시 보여요 (시연·촬영용)
 const TOUR_DELAY_MS = 800
 const isTourOn = ref(false)
+const tourTripId = () => (devMode.isOn ? live.tripId.value : null) // 본 기록을 여행별로 남길지
 
 watch(isReady, (ready) => {
   const isForced = pageRoute.query.tour === '1'
-  if (!ready || isTourOn.value || (!isForced && isTourDone())) return
+  if (!ready || isTourOn.value || (!isForced && isTourDone(tourTripId()))) return
   setTimeout(() => {
     fabOpen.value = false
     isTourOn.value = true
@@ -1024,7 +1009,7 @@ watch(isReady, (ready) => {
 
 function finishTour() {
   isTourOn.value = false
-  markTourDone()
+  markTourDone(tourTripId())
 }
 </script>
 
@@ -1114,15 +1099,6 @@ function finishTour() {
 
         <!-- 가운데 놓침 카드 (떠 있으면 위쪽 알림 띠는 숨겨요) -->
         <LostFixedCard v-if="isLostOpen" :name="lostStop.name" :text="lostText" :arrive-text="lostArriveText" :place-id="lostStop.placeId" :can-find-similar="!!lostStop.placeId && !!lostStop.meal" :is-skipping="isSkipping" @similar="openSimilar" @skip="skipLost" @keep="keepLost" />
-        <!-- 장면 2 "시간이 남아요" 가운데 카드 (시연 계정만). 고르기 전엔 시계와 [다음 장소로]가 멈춰요 -->
-        <div v-if="restAsk && !isLostOpen" class="rest-pop" role="alertdialog" aria-modal="true" aria-label="시간이 남아요">
-          <section class="rest-pop__card">
-            <b class="rest-pop__title">{{ restAsk.name }}까지 <span class="rest-pop__good">{{ toDuration(restAsk.slackMin) }}</span> 남아요</b>
-            <span class="rest-pop__text">예약 시각까지 시간이 남아요. 근처 카페에서 쉬었다 갈까요?</span>
-            <button type="button" class="btn btn--primary btn--lg btn--block" @click="findRestCafe">근처 카페 보기</button><!-- 예약 가게 근처 카페를 골라 넣기 -->
-            <button type="button" class="btn btn--secondary btn--lg btn--block" @click="keepGoing">이대로 갈게요</button>
-          </section>
-        </div>
         <!-- 출발 전 한강버스 가운데 팝업 (시트 안에 두면 버튼에 가려서). 권할 배가 없으면(서버 204) 안 떠요 -->
         <HangangBusOption v-if="boatFor && !isLostOpen" :key="boatFor.id" before-leave popup :from-lat="boatFrom.lat" :from-lng="boatFrom.lng" :to-lat="boatFor.lat" :to-lng="boatFor.lng" :arrive-by="boatFor.time" @skip="skippedBoatIds.push(boatFor.id)" />
         <!-- 위쪽 알림 띠: 한 장씩 보이고, 위로 밀어 닫아야 다음 알림이 나와요 (저절로 안 사라져요) -->
@@ -1200,7 +1176,7 @@ function finishTour() {
           <!-- AI 채팅 패널 -->
           <!-- 자리 고르기 중에는 숨기기만 (AskPanel은 뿌리 요소가 둘이라 v-show를 감싸는 div에) -->
           <div v-if="asking" v-show="!slotPlace">
-            <AskPanel :initial-draft="askDraft" :cafe-near="askCafeNear" :me="mePoint || { x: 195, y: 300 }" :late="isLate" :trip-id="live.tripId.value" :position="live.position.value" @close="asking = false; askCafeNear = null" @add="onAskAdd" :selected="askPickedId" :chat-key="chatKey(live.trip.value)" :planned="plannedPlaceIds" @choose="openSlotSheet" @found="onAskFound" @pick="askPickedId = $event" />
+            <AskPanel :me="mePoint || { x: 195, y: 300 }" :late="isLate" :trip-id="live.tripId.value" :position="live.position.value" @close="asking = false" @add="onAskAdd" :selected="askPickedId" :chat-key="chatKey(live.trip.value)" :planned="plannedPlaceIds" @choose="openSlotSheet" @found="onAskFound" @pick="askPickedId = $event" />
           </div>
           <div v-else class="quick live-quick" data-sheet-follow role="group" aria-label="트리피에게 묻기와 결제 메모">
             <button type="button" class="chip chip--sm chip--add live-chip" data-tour="ask" aria-label="어디 갈까? 트리피에게 갈 곳 물어보기" @click="openAsk"><span class="live-chip__ic live-chip__ic--ai" aria-hidden="true"><img src="/img/trippie-favicon.png" alt="" class="live-chip__img" draggable="false" /></span>어디 갈까?</button>
@@ -1304,14 +1280,9 @@ function finishTour() {
 .scr-Live .live-quick { position: absolute; top: 392px; left: 0; right: 58px; z-index: 2; gap: 5px; padding-left: 12px; padding-right: 4px; }
 .scr-Live .live-sheet { top: 440px; padding: 8px 0 0; gap: 12px; }
 .scr-Live .live-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 0 16px; } /* 배지가 길면(스시이세이 롯데백화점…) 왼쪽 글자를 세로로 쌓지 않고 배지가 아래 줄로 */
-.rest-pop { position: absolute; inset: 0; z-index: 58; display: grid; place-items: center; padding: 24px; background: rgba(15, 20, 35, 0.45); }
-.rest-pop__card { width: 100%; max-width: 320px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 18px 18px; border-radius: 20px; background: var(--surface-raised); box-shadow: 0 16px 40px -8px rgba(24, 33, 58, 0.45); text-align: center; }
-.rest-pop__title { font-size: 18px; line-height: 26px; color: var(--ink); }
-/* 카드 핵심을 색으로: 남는 시간은 초록, 경고 알림은 주황 제목 + 왼쪽 띠 */
-.rest-pop__good { color: var(--success); }
+/* 경고 알림은 주황 제목 + 왼쪽 띠 */
 .scr-Live .noti--warn { box-shadow: inset 4px 0 0 var(--warning), 0 8px 24px rgba(24, 33, 58, 0.18); }
 .scr-Live .noti--warn .noti__t { color: var(--warning); }
-.rest-pop__text { font-size: 14px; line-height: 20px; color: var(--ink-muted); margin-bottom: 6px; }
 /* 시트 머리: 위 한 줄(어디까지) 회색 작게 → 도착 시각 크게 → '도착 예정'은 회색 보조 글씨 */
 .scr-Live .live-head .t-cap { font-size: 13px; line-height: 18px; color: var(--ink-muted); }
 .scr-Live .live-head .t-big { font-size: 28px; line-height: 36px; letter-spacing: -.03em; }

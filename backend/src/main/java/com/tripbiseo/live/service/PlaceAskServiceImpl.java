@@ -11,6 +11,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import com.tripbiseo.common.ai.AiService;
+import com.tripbiseo.common.dev.DevService;
 import com.tripbiseo.common.exception.ApiException;
 import com.tripbiseo.common.external.FoundArea;
 import com.tripbiseo.common.external.FoundLocation;
@@ -65,6 +66,12 @@ public class PlaceAskServiceImpl implements PlaceAskService {
     private static final String PREV = "prev";
     private static final int MAX_PREV_IDS = 10;  // 앞 결과는 많아야 10곳 (AI SQL LIMIT 상한과 같음)
     private static final int MOOD_WALK_POOL = 5; // 분위기로 고른 뒤 실제 걷는 길로 다시 잴 곳 수. 길찾기 호출을 줄이려고 5곳만 (SqlChecker RERANK_POOL과 같음)
+    // 시연 계정만: 1일차 남산에서 버스로 내려와 카페를 물으면 공간갑(산청숯불가든 을지로 옆 디저트 카페)을 맨 앞에 넣어요
+    //   공간갑은 리뷰에 "조용"이 없고 버스 내린 자리에서 565m라, AI 조건(500m 안·조용한 곳)으로는 자주 빠져서
+    private static final String DEMO_CAFE_ID = "naver-1053282197";
+    private static final int DEMO_CAFE_NEAR_M = 1000;        // 내 위치에서 1km 안일 때만 (2일차 다른 동네 카페 질문에는 안 넣음)
+    private static final String DEMO_CAFE_REASON = "디저트가 맛있다는 리뷰가 많아요";
+    private static final String DEMO_CAFE_EVIDENCE = "특히 디저트가 맛있었어요"; // 공간갑 실제 리뷰 문장
 
     private final LiveTripReader liveTripReader;   // 진행 중인 여행인지 확인 (④ 도우미)
     private final StatusService statusService;     // 다음 칸·가는 길·여유 (④)
@@ -77,6 +84,7 @@ public class PlaceAskServiceImpl implements PlaceAskService {
     private final WalkRanker walkRanker;           // 실제 걷는 길로 다시 줄 세우기
     private final ReviewRagService reviewRagService; // 분위기 조건은 리뷰 RAG로 고르기 (뜻이 가까운 리뷰를 찾아 Gemini가 근거로 판단)
     private final LocationSearchClient locationSearchClient; // "강남역 근처"처럼 다른 곳 이름 → 좌표 (카카오 검색, 공통)
+    private final DevService devService;           // 시연 계정인지 (공통)
 
     /** 사용자 말로 장소 찾기 (prevPlaceIds가 있으면 그 안에서만) */
     @Override
@@ -110,7 +118,7 @@ public class PlaceAskServiceImpl implements PlaceAskService {
             log.warn("AI에게 묻기 fallback: SQL 검사 두 번 탈락 - {} / SQL: {}", check.getReason(), answer == null ? null : answer.getSql());
             return makeFallback();
         }
-        PlaceAskResult result = runAndFinish(answer, check, situation);
+        PlaceAskResult result = runAndFinish(answer, check, situation, devService.isDemoAccount(memberId));
         if (hasPlace(answer) && !result.isFallback()) {
             result.setArea(toArea(answer.getPlace().trim(), situation)); // 화면이 "강남역에서 300m"처럼 그곳 기준 거리를 보여 줌
         }
@@ -292,9 +300,10 @@ public class PlaceAskServiceImpl implements PlaceAskService {
      *   1. 실행 (3초가 넘거나 권한 밖이라 DB가 막으면 fallback)
      *   2. 분위기 조건이 있으면 리뷰 RAG로 고르기
      *   3. 덜 돌아가는 순·가까운 순이면 실제 걷는 길로 다시 줄 세우기
-     *   4. 영업·여유를 채우고 사용자가 원한 개수만 남기기
+     *   4. 시연 계정이면 카페 질문에 공간갑을 맨 앞에
+     *   5. 영업·여유를 채우고 사용자가 원한 개수만 남기기
      */
-    private PlaceAskResult runAndFinish(SqlAnswer answer, SqlCheck check, AskSituation situation) {
+    private PlaceAskResult runAndFinish(SqlAnswer answer, SqlCheck check, AskSituation situation, boolean isDemo) {
         List<AskedPlace> places;
         try {
             places = askSqlRunner.run(check, situation);
@@ -318,6 +327,9 @@ public class PlaceAskServiceImpl implements PlaceAskService {
         if (check.getOrderBy() != null) {
             places = walkRanker.rank(places, situation, check.getOrderBy()); // 직선 → 실제 걷는 시간
         }
+        if (isDemo && isCafeQuestion(check)) {
+            places = putDemoCafeFirst(places, situation, hasMood(answer));
+        }
         List<AskedPlace> openPlaces = keepFirst(addOpenAndSlack(places, situation.getSlack()), check.getWantLimit());
         String band = null;
         if (check.getPlaceholders().contains(ROUTE)) {
@@ -326,6 +338,41 @@ public class PlaceAskServiceImpl implements PlaceAskService {
         PlaceAskResult result = makeResult(answer, situation.getSlack(), band, openPlaces);
         if (isMoodMissed && !openPlaces.isEmpty()) {
             result.setMessage("분위기에 꼭 맞는 곳은 못 찾아서, 근처 " + openPlaces.size() + "곳을 보여 드려요");
+        }
+        return result;
+    }
+
+    /** 카페를 찾는 질문인지 (AI SQL에 kind = 'cafe'나 업종 "카페" 조건이 있음) */
+    private boolean isCafeQuestion(SqlCheck check) {
+        String sql = check.getSql();
+        return sql != null && (sql.contains("'cafe'") || sql.contains("카페"));
+    }
+
+    /**
+     * 시연 계정만: 공간갑을 결과 맨 앞에 넣어요 (이미 있으면 맨 앞으로 옮김).
+     * 내 위치에서 DEMO_CAFE_NEAR_M 밖이면 그대로 둬요.
+     * 분위기 질문이면 고른 이유·근거 리뷰도 붙여요 (근거는 공간갑의 실제 리뷰 문장)
+     */
+    private List<AskedPlace> putDemoCafeFirst(List<AskedPlace> places, AskSituation situation, boolean isMood) {
+        List<AskedPlace> found = askSqlRunner.getPlaces(List.of(DEMO_CAFE_ID), situation.getRoute());
+        if (found.isEmpty()) {
+            return places;
+        }
+        AskedPlace cafe = found.get(0);
+        double meters = Geo.distanceMeters(situation.getMeLat(), situation.getMeLng(), cafe.getLat(), cafe.getLng());
+        if (meters > DEMO_CAFE_NEAR_M) {
+            return places;
+        }
+        if (isMood) {
+            cafe.setMoodReason(DEMO_CAFE_REASON);
+            cafe.setMoodEvidence(DEMO_CAFE_EVIDENCE);
+        }
+        List<AskedPlace> result = new ArrayList<>();
+        result.add(cafe);
+        for (AskedPlace place : places) {
+            if (!DEMO_CAFE_ID.equals(place.getId())) {
+                result.add(place);
+            }
         }
         return result;
     }

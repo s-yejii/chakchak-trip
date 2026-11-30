@@ -18,19 +18,24 @@ export const TOUR_STEPS = [
   { target: 'fab', shape: 'circle', title: '더 보기', text: '링크 추가·내 일정·공유는 여기' },
 ]
 
-/** 이 브라우저에서 안내를 끝까지 봤거나 건너뛰었는지 */
-export function isTourDone() {
+// 본 기록 이름. 여행 번호를 주면 그 여행에서만 본 기록 (시연 계정: 리허설한 폰으로 새 여행을 시작해도 다시 떠요)
+function keyOf(tripId) {
+  return tripId != null ? DONE_KEY + '.trip-' + tripId : DONE_KEY
+}
+
+/** 이 브라우저에서 안내를 끝까지 봤거나 건너뛰었는지 (tripId를 주면 그 여행에서) */
+export function isTourDone(tripId = null) {
   try {
-    return localStorage.getItem(DONE_KEY) === '1'
+    return localStorage.getItem(keyOf(tripId)) === '1'
   } catch {
     return false
   }
 }
 
-/** 다시 안 뜨게 표시 */
-export function markTourDone() {
+/** 다시 안 뜨게 표시 (tripId를 주면 그 여행에서만) */
+export function markTourDone(tripId = null) {
   try {
-    localStorage.setItem(DONE_KEY, '1')
+    localStorage.setItem(keyOf(tripId), '1')
   } catch {
     // 저장이 막힌 브라우저면 다음에 또 뜰 뿐이라 그냥 둠
   }
