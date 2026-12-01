@@ -60,6 +60,7 @@ public class RetroMap : MonoBehaviour
 
     public Ground Ground { get; private set; } // 다른 스크립트가 땅 높이를 물어볼 때 씀
     private MapData mapData;                   // 지금 그린 지도 자료 (FloorAt이 물 높이를 물어볼 때 씀)
+    public bool showStopPins = false;          // 다녀온 곳 핀(남색)을 세울지. 12/1 끔 → 재생 중 사진 핀(PhotoPin)만 보임
     public MapData Data { get { return mapData; } } // 다른 스크립트가 지도 가운데 경도·위도를 물어볼 때 씀 (PhotoPin, 12/1)
     private BuildingFinder buildingFinder;     // 지금 지도의 건물 찾기 (핀을 건물 지붕 위에 세울 때 씀, 12/1)
     private Material groundMaterial;           // 땅 재질 (위성 사진을 여기에 입힘)
@@ -434,7 +435,7 @@ public class RetroMap : MonoBehaviour
         if (old != null) DestroyImmediate(old.gameObject);
         GameObject pins = new GameObject("Pins");
         pins.transform.SetParent(transform, false);
-        foreach (StopData stop in stops) AddPin(pins.transform, stop);
+        if (showStopPins) foreach (StopData stop in stops) AddPin(pins.transform, stop); // 12/1 석진: 다녀온 곳 핀은 이상한 흔적처럼 보여서 끔 (사진 핀만 씀)
 
         RoutePlayer player = GetComponent<RoutePlayer>();
         if (player == null) player = gameObject.AddComponent<RoutePlayer>();
