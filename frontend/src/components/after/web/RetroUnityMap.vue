@@ -19,6 +19,10 @@ const LOAD_TIMEOUT_MS = 90000 // 이만큼 지나도 3D가 안 뜨면 실패로 
 const BUILD_FOLDER = props.isCesium ? '/unity3d-cesium' : '/unity3d'
 const BUILD_URL = BUILD_FOLDER + '/Build/webgl'
 const STREAMING_URL = BUILD_FOLDER + '/StreamingAssets'
+// 3D 빌드 파일 버전 (12/1): 서버에 새 3D 빌드를 올릴 때마다 이 글자를 바꿈 (예: '?v=1203')
+//   왜: 브라우저가 예전에 받아 둔 webgl.framework.js를 계속 쓰면 새로 받은 wasm과 안 맞아 3D가 바로 실패함 (12/1에 실제로 겪음)
+//   주소 끝에 ?v=…가 붙으면 브라우저는 다른 파일로 보고 5개를 모두 새로 받음
+const BUILD_VERSION = '?v=1201'
 const canvas = ref(null)
 const progress = ref(0)       // 불러오기 진행률 (0 ~ 100)
 const isReady = ref(false)
@@ -43,17 +47,17 @@ onMounted(async () => {
     if (!isReady.value) emit('fail') // 너무 오래 걸림
   }, LOAD_TIMEOUT_MS)
   try {
-    if (!window.createUnityInstance) await loadScript(BUILD_URL + '.loader.js')
+    if (!window.createUnityInstance) await loadScript(BUILD_URL + '.loader.js' + BUILD_VERSION)
     const config = {
-      dataUrl: BUILD_URL + '.data',
-      frameworkUrl: BUILD_URL + '.framework.js',
-      codeUrl: BUILD_URL + '.wasm',
+      dataUrl: BUILD_URL + '.data' + BUILD_VERSION,
+      frameworkUrl: BUILD_URL + '.framework.js' + BUILD_VERSION,
+      codeUrl: BUILD_URL + '.wasm' + BUILD_VERSION,
       streamingAssetsUrl: STREAMING_URL,
       companyName: 'tripbiseo',
       productName: 'retro3d',
       productVersion: '1',
     }
-    if (props.isCesium) config.workerUrl = BUILD_URL + '.worker.js' // 세슘 빌드는 여러 스레드를 써서 일꾼(worker) 파일이 하나 더 있음
+    if (props.isCesium) config.workerUrl = BUILD_URL + '.worker.js' + BUILD_VERSION // 세슘 빌드는 여러 스레드를 써서 일꾼(worker) 파일이 하나 더 있음
     unity = await window.createUnityInstance(canvas.value, config, (rate) => {
       progress.value = Math.round(rate * 100)
     })
