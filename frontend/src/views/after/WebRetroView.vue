@@ -12,7 +12,7 @@
 //  - (11/11) 풍경 분석: GPS를 구간으로 묶고 DEM·주변 장소를 겹쳐 구간 성격을 분류 (landscape/*, RetroLandscapeCard)
 //  - (11/11) 3D 지형(DEM)은 3D에서 늘 켬. 내비(거리 시점) 재생 때만 끔
 //  - (11/11) 오른쪽 사진 카드: 따로 있던 메모·사진 페이지(/web/journal)를 지우고 올리기·앨범·꾸미기·대표 사진을 여기로 (RetroPhotoCard)
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import * as maplibregl from 'maplibre-gl' // MapLibre: 3D(기울이기·건물·지형)가 되는 무료 지도 라이브러리 (키 없음)
 import 'maplibre-gl/dist/maplibre-gl.css'
@@ -85,7 +85,8 @@ const SIDE_DEFAULT = 440         // 오른쪽 칸 기본 너비(px)
 const SIDE_MIN = 320             // 오른쪽 칸 최소 너비
 const SIDE_MAX_RATIO = 0.55      // 오른쪽 칸은 화면의 55%까지 (지도가 너무 좁아지지 않게)
 const FOREST_URL = '/geo/forest-seoul.json' // 숲 구역 (임상도 + NDVI를 미리 계산해 넣은 파일, 없으면 숲 층 없음)
-const PHOTO_HOLD_MS = 4000       // 재생 중 사진 한 장을 보여 주는 시간. 그동안 재생은 멈춰 있음 (11/19: 너무 빨리 사라져서)
+const PIN_PHOTO_PX = 360         // 3D 재생 중 핀 위에 띄우는 동그란 사진 지름 (12/1 피드백: 240 → 320 → 360)
+const PHOTO_HOLD_MS = 4000      // 재생 중 사진 한 장을 보여 주는 시간. 그동안 재생은 멈춰 있음 (11/19: 너무 빨리 사라져서)
 const VIDEO_MAX_MS = 30000       // 재생 중 영상은 끝날 때까지 틀고, 길어도 이만큼까지만
 const PHOTO_MARKER_OFFSET = [30, -44] // 장소 사진 동그라미를 핀 오른쪽 위에 (핀과 안 겹치게)
 const SUN_STRIP_SAMPLES = 120    // 재생 막대의 낮·밤 띠를 이만큼 나눠서 색칠
@@ -609,7 +610,7 @@ function photosOfPlace(place) {
   return list
 }
 
-// 3D 화면에서 재생을 시작했으면 오른쪽 칸 맨 위에 "지금 장소 사진"을 보여 주고 정산을 숨김 (11/23 피드백)
+// 3D 화면에서 재생을 시작했으면 오른쪽 칸에 지금 장소와 장소 목록만 보여 주고 정산을 숨김 (11/23 피드백, 사진은 12/1부터 3D 위에 크게)
 //   재생을 누르기 전, [처음으로]를 누른 뒤에는 false → 예전 내용 그대로
 const isPhotoMode = computed(() => isUnity3d.value && isPlayStarted.value)
 
@@ -622,27 +623,87 @@ const nowPlace = computed(() => {
   }
   return found
 })
-// 그 장소의 사진: 그 장소에 닿은 뒤 ~ 다음 장소에 닿기 전까지 찍은 것 (이동하며 찍은 사진도 앞 장소에 붙여 보여 줌)
-//   재생이 찍은 시각을 지난 사진만 (재생을 눌러야 차례로 나옴). 가장 최근 사진이 맨 위
-const nowPlacePhotos = computed(() => {
-  const place = nowPlace.value
-  if (!place) return []
-  let until = Infinity // 다음 장소에 닿는 시각 (없으면 끝까지)
-  for (const other of shownPlaces.value) {
-    if (other.from > place.from && other.from < until) until = other.from
-  }
+// (12/1 피드백) 오른쪽 칸에 띄우던 "지금 장소 사진"(nowPlacePhotos·nowPhoto)은 뺌
+//   → 재생 중 사진은 3D 속 그 장소에 핀을 꽂고 핀 위에 동그랗게(.wr-big)
+const photoPin = ref(null) // 유니티가 알려 준 핀 꼭대기의 화면 자리 { x, y (0~1 비율), isFront (카메라 앞인지) }
+
+// 사진이 바뀌면 유니티에 핀 자리를 보냄 (장소 사진은 장소 자리, 이동 중 사진은 그 시각 GPS 자리. shownPhotos가 정해 둠)
+watch(floatPhoto, (photo) => {
+  photoPin.value = null // 새 자리를 받기 전까지는 예전 자리를 쓰지 않음
+  if (!isUnity3d.value || !unityMap.value) return
+  if (photo) unityMap.value.showPhotoPin(photo.lng, photo.lat)
+  else unityMap.value.hidePhotoPin()
+})
+
+// ── 지나온 사진 기록 (12/1 강사님 피드백: 사진을 보면서 시간·위치가 자동으로 적혀 내려가게)
+// 고른 날 사진을 찍은 시각 순서로 (sort: 앞 사진의 분이 작으면 앞에. Java의 Collections.sort + 비교 기준과 같음)
+const photosInOrder = computed(() => shownPhotos.value.slice().sort((a, b) => a.minutes - b.minutes))
+
+// 재생이 찍은 시각을 지난 사진만 (오른쪽 칸에 한 줄씩 쌓임. 시각·장소는 사진 속 찍은 시각과 그때 머문 곳/GPS로 자동)
+const passedPhotos = computed(() => {
   const list = []
-  for (const photo of shownPhotos.value) {
-    const isPassed = photo.minutes <= nowMinutes.value // 재생이 이 사진을 찍은 시각을 지났나
-    if (photo.minutes >= place.from && photo.minutes < until && isPassed) list.unshift(photo) // unshift: 맨 앞에 넣음
+  for (const photo of photosInOrder.value) {
+    if (photo.minutes <= nowMinutes.value) list.push(photo)
   }
   return list
 })
 
-// 오른쪽 칸에 크게 보여 줄 사진 한 장: 지금 띄우는 사진(재생이 방금 지난 것)이 먼저, 없으면 이 장소에서 마지막으로 지난 사진
-const nowPhoto = computed(() => {
-  if (floatPhoto.value) return floatPhoto.value
-  return nowPlacePhotos.value.length > 0 ? nowPlacePhotos.value[0] : null
+const photoLog = ref(null) // 기록 칸 (<ol>). 새 줄이 쌓이면 맨 아래로 내림 (watch는 nowMinutes 아래에 있음)
+
+// ── 사진으로 건너뛰기 (12/1 강사님 피드백: "사진이 먼저, 경로가 따라옴")
+// 재생 위치만 그 사진을 찍은 시각으로 옮김 → 3D 카메라·남색 바가 그 자리로 따라감
+function moveRouteToPhoto(photo) {
+  if (!isUnity3d.value || !canPlay.value || photo.minutes === undefined) return // minutes가 없는 사진(사진 카드에서 연 것)은 옮기지 않음
+  progress.value = secondsAtMinutes(photo.minutes)
+  lastPhotoMinutes = nowMinutes.value // 이 시각까지 사진은 본 것으로 (다시 뜨지 않게)
+  clearPhotoQueue()
+  showProgress()
+}
+
+// 경로를 그 사진 자리로 옮기고, 그 사진을 핀 위에 띄움. 멈춰 있으면 다음에 넘길 때까지 그대로 둠
+function jumpToPhoto(photo) {
+  moveRouteToPhoto(photo)
+  photoQueue.push(photo)
+  showNextPhoto()
+  if (!playing.value) clearTimeout(floatTimer) // 재생 중이면 원래처럼 4초 보여 주고 이어서 감
+}
+
+// [‹ 이전 사진] [다음 사진 ›]: 지금 띄운 사진 기준으로 앞·뒤 사진으로. 띄운 사진이 없으면 마지막으로 지난 사진 기준
+function stepPhoto(step) {
+  const list = photosInOrder.value
+  let index = passedPhotos.value.length - 1 // 마지막으로 지난 사진 (없으면 -1)
+  if (floatPhoto.value) {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === floatPhoto.value.id) index = i
+    }
+  } else if (step < 0) {
+    index = index + 1 // 띄운 사진이 없을 때 [이전]은 마지막으로 지난 사진 자체를 보여 줌
+  }
+  const next = index + step
+  if (next < 0 || next >= list.length) return // 처음·끝이면 그대로
+  jumpToPhoto(list[next])
+}
+
+// 유니티가 매 프레임 핀 자리를 알려 줌 (RetroUnityMap의 photo-pin)
+function onPhotoPin(spot) {
+  photoPin.value = spot
+}
+
+// 핀 위에 붙여 보여 줄 수 있나: 자리를 받았고, 핀이 카메라 앞에 있음
+const isPinShown = computed(() => photoPin.value !== null && photoPin.value.isFront)
+
+// 사진 자리: 핀 꼭대기 (x·y 비율 → %). 사진이 지도 칸 밖으로 나가지 않게 clamp(최소, 값, 최대)로 가둠
+//   핀이 카메라 뒤에 있거나 아직 자리를 못 받았으면 지도 가운데 아래쪽에 (사진을 놓치지 않게)
+const pinPhotoStyle = computed(() => {
+  const size = PIN_PHOTO_PX + 'px'
+  if (!isPinShown.value) return { '--pin-photo': size, left: '50%', top: '75%' }
+  const half = PIN_PHOTO_PX / 2 + 8 + 'px'
+  const height = PIN_PHOTO_PX + 70 + 'px' // 사진 + 꼬리 + 위 버튼 줄
+  return {
+    '--pin-photo': size,
+    left: 'clamp(' + half + ', ' + photoPin.value.x * 100 + '%, calc(100% - ' + half + '))',
+    top: 'clamp(' + height + ', ' + photoPin.value.y * 100 + '%, calc(100% - 100px))',
+  }
 })
 
 // [＋ 사진]: 어느 장소에 올릴지 기억하고 숨겨 둔 파일 고르기 칸을 대신 눌러 줌
@@ -2009,6 +2070,12 @@ function openShorts() {
 watch(nowMinutes, (minutes) => {
   if (isUnity3d.value && unityMap.value && canPlay.value) unityMap.value.seekClock(minutes)
 })
+// 지나온 사진 기록에 새 줄이 쌓이면 맨 아래로 내림 (가장 최근 사진이 보이게)
+//   여기 둔 까닭: watch는 만들 때 바로 값을 한 번 읽는데, passedPhotos가 쓰는 nowMinutes가 위에서 만들어진 뒤라야 해서
+watch(() => passedPhotos.value.length, async () => {
+  await nextTick() // 화면에 새 줄이 그려진 다음에 내림
+  if (photoLog.value) photoLog.value.scrollTop = photoLog.value.scrollHeight
+})
 watch(viewMode, (view) => {
   if (isUnity3d.value && unityMap.value) unityMap.value.setView(view)
 })
@@ -2371,6 +2438,7 @@ function clearPhotoQueue() {
 function openViewer(list, index) {
   stopPlay()
   viewer.value = { list: list, index: Math.max(0, index) }
+  moveRouteToPhoto(list[viewer.value.index]) // 3D에서는 경로도 그 사진 자리로 (12/1)
 }
 
 const viewerPhoto = computed(() => (viewer.value ? viewer.value.list[viewer.value.index] : null))
@@ -2378,6 +2446,7 @@ const viewerPhoto = computed(() => (viewer.value ? viewer.value.list[viewer.valu
 function moveViewer(step) {
   const count = viewer.value.list.length
   viewer.value.index = (viewer.value.index + step + count) % count
+  moveRouteToPhoto(viewer.value.list[viewer.value.index]) // 사진을 넘기면 경로가 따라옴 (닫으면 그 자리에 있음, 12/1)
 }
 
 // 크게 보기 단축키: ← → 넘기기, Esc 닫기
@@ -2429,7 +2498,7 @@ watch(shownPhotos, drawPhotoMarkers)
     <section class="wr-map">
       <div ref="mapBox" class="wr-map__canvas"></div>
       <!-- 실감 3D (유니티 WebGL): 켜면 지도 위를 덮음. 지금은 시연 자료(1박 2일)를 그림 -->
-      <RetroUnityMap v-if="isUnity3d" ref="unityMap" class="wr-unity" :is-cesium="isCesium" :trip-data="unityTrip" :status-text="unityStatus" @ready="syncUnity" @fail="onUnityFail" />
+      <RetroUnityMap v-if="isUnity3d" ref="unityMap" class="wr-unity" :is-cesium="isCesium" :trip-data="unityTrip" :status-text="unityStatus" @ready="syncUnity" @fail="onUnityFail" @photo-pin="onPhotoPin" />
       <!-- 밤·노을 덮개: 재생 시각의 해 높이에 맞춘 색 (지도 위, 카드 아래, 누르기는 통과) -->
       <!-- 3D 위에서 보기 가까이·멀리 (마우스 휠도 됨) -->
       <div v-if="isUnity3d && viewMode === 'top'" class="wr-unity-zoom">
@@ -2500,7 +2569,18 @@ watch(shownPhotos, drawPhotoMarkers)
           </template>
         </div>
 
-        <!-- 재생 중 사진을 찍은 시각을 지나면 잠깐 뜨는 카드 -->
+        <!-- 12/1 피드백: 3D 화면에서 재생 중 사진을 찍은 시각을 지나면, 그 장소에 주황 핀을 꽂고 핀 위에 동그란 사진을 띄움 (보여 주는 순서·시간은 그대로) -->
+        <!--   핀은 유니티가 3D 안에 꽂고, 핀 꼭대기가 화면 어디인지 알려 주면(photoPin) 그 자리에 붙임. 카메라가 움직이면 같이 따라감 -->
+        <Transition name="wr-float">
+          <div v-if="floatPhoto && isUnity3d" class="wr-big" :class="{ 'is-pinned': isPinShown }" :style="pinPhotoStyle">
+            <button type="button" class="wr-big__circle" :aria-label="floatPhoto.takenAt + ' 사진 크게 보기'" @click="openViewer([floatPhoto], 0)">
+              <!-- 영상: 소리까지 끝까지 틀고, 끝나면 다음 사진으로 (그동안 재생은 멈춰 있음) -->
+              <video v-if="floatPhoto.mediaType === 'video'" :key="floatPhoto.id" :src="floatPhoto.url" autoplay playsinline @ended="showNextPhoto"></video>
+              <img v-else :src="floatPhoto.url" alt="" />
+              <span>📷 {{ floatPhoto.takenAt }} · {{ floatPhoto.placeName }}</span>
+            </button>
+          </div>
+        </Transition>
 
         <!-- 재생 막대 -->
         <div class="wr-player">
@@ -2529,15 +2609,22 @@ watch(shownPhotos, drawPhotoMarkers)
       <!--   재생을 누르기 전·[처음으로]를 누른 뒤에는 이 카드 없이 예전 내용(정산 포함)이 그대로 나옴 -->
       <section v-if="isPhotoMode" class="wr-card wr-now">
         <h2>{{ nowPlace ? nowPlace.name || '이름 없는 곳' : '출발 전' }} <small v-if="nowPlace">{{ toDayTime(nowPlace.from) }}부터 {{ toDuration(nowPlace.minutes) }}</small></h2>
-        <!-- 사진 한 장을 칸 너비에 꽉 차게: 재생이 찍은 시각을 지나면 그 사진으로 바뀜 (전에 남색 카드 밑에 뜨던 것과 같은 순서·시간) -->
-        <button v-if="nowPhoto" type="button" class="wr-now__photo" :aria-label="nowPhoto.takenAt + ' 사진 크게 보기'" @click="openViewer([nowPhoto], 0)">
-          <!-- 지금 보여 주는 영상: 소리까지 끝까지 틀고, 끝나면 다음 사진으로 (그동안 재생은 멈춰 있음) -->
-          <video v-if="nowPhoto.mediaType === 'video' && floatPhoto && floatPhoto.id === nowPhoto.id" :key="nowPhoto.id" :src="nowPhoto.url" autoplay playsinline @ended="showNextPhoto"></video>
-          <video v-else-if="nowPhoto.mediaType === 'video'" :src="nowPhoto.url + '#t=0.1'" muted preload="metadata"></video>
-          <img v-else :src="nowPhoto.url" alt="" />
-          <span>📷 {{ nowPhoto.takenAt }}</span>
-        </button>
-        <p v-else class="wr-now__empty">이 장소에 사진을 추가하면 여기에 나와요</p>
+        <!-- 12/1 피드백: 사진은 3D 속 핀 위에 뜸 (.wr-big). 이 칸은 지나온 사진 기록 (찍은 시각·장소가 자동으로 한 줄씩 쌓여 내려감) -->
+        <div class="wr-log__nav">
+          <button type="button" class="wr-btn" :disabled="photosInOrder.length === 0" @click="stepPhoto(-1)">‹ 이전 사진</button>
+          <button type="button" class="wr-btn" :disabled="photosInOrder.length === 0" @click="stepPhoto(1)">다음 사진 ›</button>
+        </div>
+        <ol v-if="passedPhotos.length > 0" ref="photoLog" class="wr-log">
+          <!-- 줄을 누르면 경로가 그 사진 자리로 가고 핀 위에 그 사진이 뜸 -->
+          <li v-for="photo in passedPhotos" :key="photo.id" :class="{ 'is-now': floatPhoto && floatPhoto.id === photo.id }">
+            <button type="button" @click="jumpToPhoto(photo)">
+              <video v-if="photo.mediaType === 'video'" :src="photo.url + '#t=0.1'" muted preload="metadata"></video>
+              <img v-else :src="photo.url" alt="" loading="lazy" />
+              <span><b>{{ photo.day }}일차 {{ photo.takenAt }}</b>{{ photo.placeName }}</span>
+            </button>
+          </li>
+        </ol>
+        <p v-else class="wr-now__empty">재생이 사진을 찍은 시각을 지나면 여기에 한 줄씩 쌓여요</p>
       </section>
 
       <!-- 숫자 4개 -->
@@ -2980,10 +3067,26 @@ watch(shownPhotos, drawPhotoMarkers)
 .wr-side.is-photo .wr-now { margin-top: 0; }
 .wr-now { padding: 0; overflow: hidden; }                      /* 사진이 카드 끝까지 꽉 차게 (안쪽 여백 없음) */
 .wr-now h2 { margin: 0; padding: 12px 14px; }
-.wr-now__photo { display: block; width: 100%; padding: 0; border: 0; background: #fff; cursor: zoom-in; }
-.wr-now__photo img, .wr-now__photo video { display: block; width: 100%; height: auto; max-height: 62vh; object-fit: contain; background: #000; } /* 너비에 꽉 차게, 잘리지 않게 */
-.wr-now__photo span { display: block; padding: 6px 14px 10px; color: var(--ink); font-size: 13px; text-align: left; }
+/* 12/1 피드백: 3D 재생 중 사진을 3D 위에 크게. 위 버튼 줄(60px)·아래 재생 막대(92px) 사이를 꽉 채움 */
+/* z-index 4: 3D(1)·카드(2)·확대 버튼(3)보다 위, 사진 크게 보기(30)보다 아래 */
+/* 지나온 사진 기록 (12/1): 작은 사진 + "1일차 12:20 / 남도분식" 한 줄씩. 지금 핀에 뜬 사진은 산호색 테두리 */
+.wr-log__nav { display: flex; gap: 6px; padding: 0 14px 10px; }
+.wr-log__nav .wr-btn { flex: 1; }
+.wr-log { max-height: 42vh; margin: 0; padding: 0 10px 10px; overflow-y: auto; list-style: none; }
+.wr-log li button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px; border: 2px solid transparent; border-radius: var(--radius-sm); background: none; text-align: left; cursor: pointer; }
+.wr-log li button:hover { background: var(--surface); }
+.wr-log li.is-now button { border-color: var(--coral); }
+.wr-log img, .wr-log video { flex: none; width: 52px; height: 52px; border-radius: var(--radius-sm); object-fit: cover; background: #000; }
+.wr-log span { display: flex; flex-direction: column; color: var(--ink); font-size: 13px; }
+.wr-log b { font-size: 12px; color: var(--ink-muted); font-weight: 600; }
 .wr-now__empty { margin: 0; padding: 0 14px 14px; color: var(--ink-muted); font-size: 13px; }
+/* 3차(12/1): 3D 속 주황 핀 꼭대기 바로 위에 동그란 사진. left·top은 pinPhotoStyle이 핀 자리로 정함 */
+/* translate(-50%, -100%): 사진의 "아래 가운데"가 핀 꼭대기에 오게 (왼쪽 위 모서리 기준이라 반 폭·한 높이만큼 당김) */
+.wr-big { position: absolute; z-index: 4; transform: translate(-50%, -100%); padding-bottom: 14px; pointer-events: none; }
+.wr-big.is-pinned::after { content: ''; position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); border: 9px solid transparent; border-bottom: 0; border-top: 14px solid #fff; } /* 사진 밑 작은 꼬리 (핀을 가리킴) */
+.wr-big__circle { position: relative; display: block; width: var(--pin-photo); height: var(--pin-photo); padding: 0; overflow: hidden; border: 4px solid #fff; border-radius: 50%; background: #000; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35); cursor: zoom-in; pointer-events: auto; } /* 너비 = 높이 → 50%로 깎으면 동그라미 */
+.wr-big__circle img, .wr-big__circle video { display: block; width: 100%; height: 100%; object-fit: cover; } /* cover: 동그라미를 빈틈없이 채움 (가장자리는 조금 잘림) */
+.wr-big__circle span { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); max-width: 70%; padding: 6px 14px; border-radius: var(--radius-full); background: rgba(255, 255, 255, 0.92); color: var(--ink); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* 글자는 동그라미 아래쪽 가운데에 알약 모양으로 */
 .wr-float-enter-active, .wr-float-leave-active { transition: opacity 0.3s, transform 0.3s; }
 .wr-float-enter-from, .wr-float-leave-to { opacity: 0; }
 
