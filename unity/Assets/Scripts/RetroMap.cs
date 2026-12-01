@@ -27,11 +27,11 @@ public class RetroMap : MonoBehaviour
     private const float VEHICLE_LINE_UP_M = 0.05f; // 버스·택시 띠는 걷기 띠보다 이만큼 위 (같은 높이면 겹친 곳이 번갈아 보여 들쭉날쭉)
     private const float VEHICLE_LINE_WIDTH_M = 2.4f; // 버스·택시 구간 띠 폭
     private const float ROUTE_WIDTH_M = 1f;       // 걸은 경로 선 폭 (걷는 길 폭이 2m라, 넓으면 길을 다 덮음)
-    private const float PIN_HEIGHT_M = 16f;       // 다녀온 곳 핀 높이
+    private const float PIN_HEIGHT_M = 14f;       // 다녀온 곳 핀 키 (지도 핀 모델, 12/1)
+    private const float PIN_CLEAR_M = 5f;         // 핀 자리가 건물 벽에서 이 거리 안이면 지붕 위에 세움 (핀 폭이 8m쯤이라 반만큼)
     private const float LOTTE_BODY_M = 500f;      // 롯데월드타워 유리 몸통 높이
     private const float LOTTE_BASE_M = 36f;       // 롯데월드타워 바닥 쪽 반지름
-    private const float PIN_FOOT_GAP_M = 4f;      // 핀 기둥을 땅에서 이만큼 띄워서 시작 (걷는 눈높이에서 기둥이 화면 가운데를 막지 않게, 사람 키보다 위)
-    private const float PIN_POLE_WIDTH_M = 0.25f; // 핀 기둥 굵기
+    private static readonly Color STOP_PIN_COLOR = new Color(0.12f, 0.23f, 0.41f); // 다녀온 곳 핀 색 = 남색 #1F3A68 (웹 범례 "머문 곳"과 같은 색)
     private const float BOAT_LINE_LIFT_M = 0.3f;  // 배가 지나간 물길 선을 물에서 띄우는 높이
     private const float BOAT_LINE_WIDTH_M = 1.2f; // 물길 선 폭
     private const float RIDE_LINE_WIDTH_M = 3f;   // 지하철·택시 구간 선 폭
@@ -60,6 +60,9 @@ public class RetroMap : MonoBehaviour
 
     public Ground Ground { get; private set; } // 다른 스크립트가 땅 높이를 물어볼 때 씀
     private MapData mapData;                   // 지금 그린 지도 자료 (FloorAt이 물 높이를 물어볼 때 씀)
+    public bool showStopPins = false;          // 다녀온 곳 핀(남색)을 세울지. 12/1 끔 → 재생 중 사진 핀(PhotoPin)만 보임
+    public MapData Data { get { return mapData; } } // 다른 스크립트가 지도 가운데 경도·위도를 물어볼 때 씀 (PhotoPin, 12/1)
+    private BuildingFinder buildingFinder;     // 지금 지도의 건물 찾기 (핀을 건물 지붕 위에 세울 때 씀, 12/1)
     private Material groundMaterial;           // 땅 재질 (위성 사진을 여기에 입힘)
     private readonly List<Material> nightMaterials = new List<Material>(); // 밤에 창문·간판 불을 켤 벽 재질들 (SkyClock이 켬)
     private Material lampMaterial; // 가로등·다리 조명 (지도마다 새로)
@@ -70,6 +73,7 @@ public class RetroMap : MonoBehaviour
     {
         // 카메라에 이동 조작이 안 붙어 있으면 붙임 (처음 준비를 다시 안 눌러도 돌아다닐 수 있게)
         if (Camera.main != null && Camera.main.GetComponent<CameraMove>() == null) Camera.main.gameObject.AddComponent<CameraMove>();
+        if (GetComponent<PhotoPin>() == null) gameObject.AddComponent<PhotoPin>(); // 재생 중 사진 자리 핀 (웹이 ShowPhotoPin으로 부름, 12/1)
 #if UNITY_EDITOR // 편집기에서 ▶ 눌렀을 때: 시험용 자료 파일을 바로 읽어 그림
         LoadSample();
 #elif UNITY_WEBGL // 웹으로 내보냈을 때만 (WebGLInput은 웹 빌드에만 있음)
@@ -135,6 +139,7 @@ public class RetroMap : MonoBehaviour
         AddPiers(data, props);
         BusStopMaker.Add(data, Ground, props, area); // 버스 정류장: 노란 정차 구역 + 승차대 (11/19)
         BuildingFinder finder = new BuildingFinder(data.buildings); // "여기가 건물 안인가" (나무 자리 고르기) · 둘레 가장 높은 건물 (카메라 높이)
+        buildingFinder = finder; // 핀 자리(PinFootAt)에서도 씀 (12/1)
         Show("Props", props.BuildMesh(), new Material[] { Palette.Get("Props") });
         Show("BridgeLights", bridgeLights.BuildMesh(), new Material[] { LampMaterial() });
         ShowTrees(data, area, finder);
@@ -430,7 +435,7 @@ public class RetroMap : MonoBehaviour
         if (old != null) DestroyImmediate(old.gameObject);
         GameObject pins = new GameObject("Pins");
         pins.transform.SetParent(transform, false);
-        foreach (StopData stop in stops) AddPin(pins.transform, stop);
+        if (showStopPins) foreach (StopData stop in stops) AddPin(pins.transform, stop); // 12/1 석진: 다녀온 곳 핀은 이상한 흔적처럼 보여서 끔 (사진 핀만 씀)
 
         RoutePlayer player = GetComponent<RoutePlayer>();
         if (player == null) player = gameObject.AddComponent<RoutePlayer>();
@@ -590,24 +595,20 @@ public class RetroMap : MonoBehaviour
         item.GetComponent<LineRenderer>().alignment = LineAlignment.TransformZ;
     }
 
-    // 다녀온 곳 핀 = 가는 기둥 + 그 위의 공 (유니티 기본 도형). 기둥은 땅에서 PIN_FOOT_GAP_M 위부터
+    // 다녀온 곳 핀 = 지도 핀 모델을 세움 (12/1 피드백: 기둥 + 공 모양은 뺌, MapPin.cs)
     private void AddPin(Transform parent, StopData stop)
     {
-        Vector3 foot = new Vector3(stop.x, Ground.HeightAt(stop.x, stop.z), stop.z);
-        Material material = Palette.Get("Pin");
+        MapPin.Make(parent, "Pin", PinFootAt(stop.x, stop.z), PIN_HEIGHT_M, STOP_PIN_COLOR);
+    }
 
-        GameObject pole = GameObject.CreatePrimitive(PrimitiveType.Cylinder); // 기본 기둥은 키 2m, 굵기 1m
-        pole.transform.SetParent(parent, false);
-        float poleLength = PIN_HEIGHT_M - PIN_FOOT_GAP_M;
-        pole.transform.position = foot + Vector3.up * (PIN_FOOT_GAP_M + poleLength / 2); // 기둥 가운데 높이
-        pole.transform.localScale = new Vector3(PIN_POLE_WIDTH_M, poleLength / 2, PIN_POLE_WIDTH_M);
-        pole.GetComponent<MeshRenderer>().sharedMaterial = material;
-
-        GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        ball.transform.SetParent(parent, false);
-        ball.transform.position = foot + Vector3.up * PIN_HEIGHT_M;
-        ball.transform.localScale = Vector3.one * 5;
-        ball.GetComponent<MeshRenderer>().sharedMaterial = material;
+    // 핀의 뾰족한 끝을 놓을 자리 (12/1 피드백: 건물과 겹치지 않게)
+    //   건물 안이거나 벽에서 PIN_CLEAR_M 안이면 그 칸에서 가장 높은 건물 지붕 위, 아니면 땅 위
+    //   예) 땅 높이 30m, 그 자리가 20m 건물이면 끝이 50m(지붕 위)에 놓임
+    public Vector3 PinFootAt(float x, float z)
+    {
+        float y = Ground.HeightAt(x, z);
+        if (buildingFinder != null && buildingFinder.IsNearBuilding(x, z, PIN_CLEAR_M)) y += buildingFinder.TallestAt(x, z);
+        return new Vector3(x, y, z);
     }
 
     // 건물을 "종류 × 벽 색" 묶음으로 나눠 그림 (건물마다 따로 그리면 느려서, 같은 모습끼리 한 덩어리로)

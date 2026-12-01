@@ -12,7 +12,7 @@ const props = defineProps({
   statusText: { type: String, default: '' }, // 지도 자료를 만드는 중이면 그 안내 글
   isCesium: { type: Boolean, default: false }, // 세슘 빌드(public/unity3d-cesium/)를 띄울지 (11/19부터 기본)
 })
-const emit = defineEmits(['ready', 'fail']) // ready: 3D가 다 뜸 (부모가 재생 시각·시점을 넘기게) / fail: 못 띄움 (부모가 기본 3D로 바꾸게)
+const emit = defineEmits(['ready', 'fail', 'photo-pin']) // ready: 3D가 다 뜸 (부모가 재생 시각·시점을 넘기게) / fail: 못 띄움 (부모가 기본 3D로 바꾸게)
 
 const LOAD_TIMEOUT_MS = 90000 // 이만큼 지나도 3D가 안 뜨면 실패로 봄 (세슘 빌드 82MB, 느린 인터넷도 생각해서 넉넉히)
 
@@ -117,7 +117,21 @@ function zoom(direction) {
   if (unity) unity.SendMessage('RetroMap', 'Zoom', direction)
 }
 
-defineExpose({ play, pause, seek, seekClock, setView, setFollow, setDayNight, zoom })
+// 재생 중 사진 자리 핀 (12/1 피드백): 그 자리에 주황 핀을 꽂음. 유니티가 핀 꼭대기의 화면 자리를 photo-pin으로 알려 줌
+//   핀은 세슘 빌드에만 있음 (기본 3D 빌드에 보내면 받을 곳이 없다는 오류가 나서 세슘일 때만)
+function showPhotoPin(lng, lat) {
+  if (unity && props.isCesium) unity.SendMessage('RetroMap', 'ShowPhotoPin', lng + ',' + lat)
+}
+function hidePhotoPin() {
+  if (unity && props.isCesium) unity.SendMessage('RetroMap', 'ShowPhotoPin', '')
+}
+// 유니티(PhotoPin.jslib)가 매 프레임 부르는 함수: x·y는 화면 비율(0~1), isFront는 카메라 앞이면 1
+window.onUnityPhotoPin = (x, y, isFront) => emit('photo-pin', { x: x, y: y, isFront: isFront === 1 })
+onBeforeUnmount(() => {
+  window.onUnityPhotoPin = null
+})
+
+defineExpose({ play, pause, seek, seekClock, setView, setFollow, setDayNight, zoom, showPhotoPin, hidePhotoPin })
 </script>
 
 <template>
