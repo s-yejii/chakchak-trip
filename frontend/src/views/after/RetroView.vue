@@ -1150,8 +1150,8 @@ function toggleMapType() {
         </div>
         <div class="retro-scroll">
         <div class="stats">
-       <!-- 다녀온 곳 수 / 전체 장소 수 -->
-       <div v-if="retro" class="stat"><b>{{ retro.visited }}/{{ retro.stops.length }}</b><span class="t-cap">다녀온 곳</span></div>
+       <!-- 다녀온 곳 수: 계획했든 안 했든 실제로 간 곳 (12/2 강사님 피드백: "13/14"처럼 계획한 수와 견주지 않음) -->
+       <div v-if="retro" class="stat"><b>{{ retro.visited + retro.extraStops.length }}</b><span class="t-cap">다녀온 곳</span></div>
           <div class="stat"><b>{{ movedText }}</b><span class="t-cap">이동 거리</span></div>
 
 
