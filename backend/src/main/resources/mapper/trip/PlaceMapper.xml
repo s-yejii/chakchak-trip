@@ -1,0 +1,164 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- ② 장소 검색. 반경·가까운 순은 PostGIS, 평점 순은 '보정 평점'(리뷰가 적으면 평균 4.6 쪽으로 당김) -->
+<mapper namespace="com.tripbiseo.trip.mapper.PlaceMapper">
+
+  <!-- 장소 종류 코드 (여행 스타일 칩·일정 만들기·재분석이 같이 쓰는 분류표는 여기 하나). 11/03
+       stay 숙박 / tour 관광지·축제·레포츠 / culture 문화시설(전시) / shop 쇼핑 / etc 여행과 먼 곳(스터디카페 등) / cafe / bar / 나머지 음식점 food -->
+  <sql id="kindCase">
+    CASE WHEN content_type_id = '32' THEN 'stay'
+         WHEN content_type_id IN ('12', '15', '28') THEN 'tour'
+         WHEN content_type_id = '14' THEN 'culture'
+         WHEN content_type_id = '38' THEN 'shop'
+         WHEN COALESCE(biz_type, '') ~ '스터디카페|PC방|노래방|키즈카페' THEN 'etc'
+         WHEN COALESCE(biz_type, '') ~ '카페|커피|디저트|베이커리|케이크|도넛|와플|아이스크림|베이글|크레페|^차$' THEN 'cafe'
+         WHEN COALESCE(biz_type, '') ~ '이자카야|주점|맥주|호프|포장마차|바\(BAR\)|와인' THEN 'bar'
+         ELSE 'food' END
+  </sql>
+
+  <!-- Place 칸. category는 biz_type, 없으면 관광공사 분류 번호를 이름으로 -->
+  <sql id="placeColumns">
+    id, source, name,
+    COALESCE(NULLIF(biz_type, ''), CASE content_type_id WHEN '12' THEN '관광지' WHEN '14' THEN '문화시설' WHEN '15' THEN '축제·행사'
+      WHEN '28' THEN '레포츠' WHEN '32' THEN '숙박' WHEN '38' THEN '쇼핑' WHEN '39' THEN '음식점' ELSE '관광지' END) AS category,
+    address, tel, latitude AS lat, longitude AS lng, use_time, rest_date, image_url, rating, review_count, amenities, map_url,
+    <include refid="kindCase"/> AS kind
+  </sql>
+
+  <!-- 보정 평점: (리뷰 수 × 평점 + 100 × 4.6) ÷ (리뷰 수 + 100). 리뷰 3개 5.0보다 리뷰 300개 4.7을 더 믿게 -->
+  <sql id="adjustedRating">(COALESCE(review_count, 0) * COALESCE(rating, 0) + 100 * 4.6) / (COALESCE(review_count, 0) + 100)</sql>
+
+  <!-- 기준점 (ST_MakePoint는 경도, 위도 순서) -->
+  <sql id="basePoint">ST_SetSRID(ST_MakePoint(#{lng}, #{lat}), 4326)::geography</sql>
+
+  <select id="selectPlace" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/> FROM retrip_place WHERE id = #{placeId}
+  </select>
+
+  <!-- 이름 또는 분류(분식집 → 분식). 위치가 있으면 가까운 순(<-> 는 GIST 인덱스를 쓰는 거리 정렬) -->
+  <select id="selectPlaceList" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>
+    <if test="lat != null and lng != null">, ST_Distance(geom, <include refid="basePoint"/>) AS distance</if>
+    FROM retrip_place
+    WHERE name ILIKE '%' || #{keyword} || '%' OR biz_type ILIKE '%' || #{kind} || '%'
+    <!-- 11/09 ③(찬기 OK): 띄어쓰기 없이 쳐도 찾게 ("문래골목집" → "문래 골목집") -->
+    OR REPLACE(name, ' ', '') ILIKE '%' || REPLACE(#{keyword}, ' ', '') || '%'
+    <!-- 11/03 묶음 말: "카페"·"술집"은 분류 정규식(~), "음식점"·"식당"·"맛집"은 카페·술집이 아닌 음식점 전부 -->
+    <if test="groupPattern != null">OR biz_type ~ #{groupPattern}</if>
+    <if test="isFood">OR (content_type_id = '39' AND COALESCE(biz_type, '') !~ #{notFoodPattern})</if>
+    ORDER BY
+    <choose>
+      <when test="lat != null and lng != null">geom &lt;-&gt; <include refid="basePoint"/></when>
+      <otherwise>COALESCE(review_count, 0) DESC, name</otherwise>
+    </choose>
+    LIMIT 20
+  </select>
+
+  <!-- 반경 안 (ST_DWithin: 미터 단위 반경, GIST 인덱스 사용) -->
+  <select id="selectNearbyPlaceList" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT * FROM (
+      SELECT <include refid="placeColumns"/>, ST_Distance(geom, <include refid="basePoint"/>) AS distance
+      FROM retrip_place
+      WHERE ST_DWithin(geom, <include refid="basePoint"/>, #{radius})
+    ) p
+    <where>
+      <if test="category != null and category != ''">p.category LIKE '%' || #{category} || '%'</if>
+    </where>
+    ORDER BY p.distance
+    LIMIT #{limit}
+  </select>
+
+  <!-- 일정 만들기 후보 (11/03): 반경 안에서 한 종류(kind)만, 보정 평점 순. 평점 3.0 미만은 뺌 -->
+  <select id="selectKindPlaceList" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>, ST_Distance(geom, <include refid="basePoint"/>) AS distance
+    FROM retrip_place
+    WHERE ST_DWithin(geom, <include refid="basePoint"/>, #{radius})
+      AND (<include refid="kindCase"/>) = #{kind}
+      AND COALESCE(rating, 4.0) &gt;= 3.0
+    ORDER BY <include refid="adjustedRating"/> DESC
+    LIMIT #{limit}
+  </select>
+
+  <!-- 일정 만들기 후보 (11/30): 3km 원 대신 구 경계(seoul_gu) 안에서 한 종류만. geom이 geography라 geometry로 바꿔 비교 -->
+  <select id="selectKindPlaceListInGu" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>, ST_Distance(geom, <include refid="basePoint"/>) AS distance
+    FROM retrip_place
+    WHERE ST_Intersects(geom::geometry, (SELECT g.geom FROM seoul_gu g WHERE g.name = #{gu}))
+      AND (<include refid="kindCase"/>) = #{kind}
+      AND COALESCE(rating, 4.0) &gt;= 3.0
+    ORDER BY <include refid="adjustedRating"/> DESC
+    LIMIT #{limit}
+  </select>
+
+  <!-- 일정 만들기 후보: 주소나 이름에 지역 이름이 들어간 곳, 관광지(tour·sample) 먼저, 보정 평점 순 -->
+  <select id="selectAreaPlaceList" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>
+    FROM retrip_place
+    WHERE address ILIKE '%' || #{region} || '%' OR name ILIKE '%' || #{region} || '%'
+    ORDER BY CASE WHEN source IN ('tour', 'sample') THEN 0 ELSE 1 END, <include refid="adjustedRating"/> DESC
+    LIMIT 60
+  </select>
+
+  <!-- Gemini·사용자가 말한 이름으로 찾기: 같은 이름 → 이름이 들어간 곳 → (3자 이상) 말 안에 장소 이름이 들어간 곳 -->
+  <select id="selectPlaceListByName" resultType="com.tripbiseo.trip.dto.Place">
+    SELECT <include refid="placeColumns"/>
+    FROM retrip_place
+    WHERE name = #{name} OR name ILIKE '%' || #{name} || '%' OR (char_length(name) &gt;= 3 AND #{name} ILIKE '%' || name || '%')
+       OR REPLACE(name, ' ', '') = REPLACE(#{name}, ' ', '') <!-- 11/09: 띄어쓰기만 다른 같은 이름 -->
+    ORDER BY (name = #{name}) DESC, COALESCE(review_count, 0) DESC
+    LIMIT 5
+  </select>
+
+  <select id="selectReviewList" resultType="string">
+    SELECT content FROM retrip_review WHERE place_id = #{placeId} ORDER BY length(content) DESC LIMIT #{limit}
+  </select>
+
+
+  <!-- 인기 장소 (11/03): score = 다른 회원 최근 30일 기록 점수, visitors = 실제로 다녀간 다른 회원 수 -->
+  <select id="selectPopularPlaceList" resultType="com.tripbiseo.trip.dto.Place">
+    WITH score AS (
+      SELECT s.place_id,
+             SUM(CASE WHEN s.state = 'done' THEN 1.0 WHEN s.state = 'todo' THEN 0.3 ELSE 0 END
+                 * CASE WHEN t.start_date &gt;= CURRENT_DATE - 7 THEN 2 ELSE 1 END) AS score,
+             COUNT(DISTINCT t.member_id) FILTER (WHERE s.state = 'done') AS visitors
+      FROM trip_stop s JOIN trip t ON t.trip_id = s.trip_id
+      WHERE s.place_id IS NOT NULL
+        AND t.deleted_at IS NULL
+        AND t.member_id &lt;&gt; #{memberId}
+        AND t.start_date BETWEEN CURRENT_DATE - 30 AND CURRENT_DATE + 30
+      GROUP BY s.place_id
+    ), mine AS (
+      SELECT DISTINCT s.place_id
+      FROM trip_stop s JOIN trip t ON t.trip_id = s.trip_id
+      WHERE t.member_id = #{memberId} AND s.state = 'done' AND s.place_id IS NOT NULL AND t.deleted_at IS NULL
+        AND t.start_date &gt;= CURRENT_DATE - 30
+    )
+    SELECT <include refid="placeColumns"/>,
+      <if test="lat != null and lng != null">ST_Distance(geom, <include refid="basePoint"/>) AS distance,</if>
+      COALESCE(sc.score, 0) AS score, COALESCE(sc.visitors, 0) AS visitors
+    FROM retrip_place
+    LEFT JOIN score sc ON sc.place_id = retrip_place.id
+    WHERE (rating IS NULL OR rating &gt;= 3.0)
+      AND content_type_id IS DISTINCT FROM '32'
+      <!-- 홈 인기 장소는 DB에 사진 있는 곳만 (11/16 상재, 엉뚱한 사진·기본 그림 방지) -->
+      AND image_url IS NOT NULL AND image_url &lt;&gt; ''
+      AND id NOT IN (SELECT place_id FROM mine)
+      <if test="radius != null and lat != null and lng != null">AND ST_DWithin(geom, <include refid="basePoint"/>, #{radius})</if>
+    ORDER BY COALESCE(sc.score, 0) DESC, <include refid="adjustedRating"/> DESC
+    LIMIT #{limit}
+  </select>
+
+  <!-- 장소 여러 곳의 방문자 키워드 상위 limit개씩 (11/19 ①). ROW_NUMBER: 장소마다 표 많은 순으로 1, 2, 3… 번호를 매김 -->
+  <select id="selectTopKeywordList" resultType="com.tripbiseo.trip.dto.PlaceKeyword">
+    SELECT place_id, keyword, cnt
+    FROM (
+      SELECT place_id, keyword, cnt,
+             ROW_NUMBER() OVER (PARTITION BY place_id ORDER BY cnt DESC, keyword) AS rank_no
+      FROM place_keyword
+      WHERE place_id IN
+      <foreach collection="placeIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+    ) ranked
+    WHERE rank_no &lt;= #{limit}
+    ORDER BY place_id, rank_no
+  </select>
+</mapper>

@@ -13,6 +13,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.tripbiseo.common.exception.ApiException;
+import com.tripbiseo.common.util.DemoClock;
+import com.tripbiseo.common.util.DemoRoutes;
 import com.tripbiseo.common.util.Geo;
 import com.tripbiseo.common.util.TtlCache;
 
@@ -72,11 +74,24 @@ public class RouteClient {
     public Route getRoute(double lat1, double lng1, double lat2, double lng2, String chosenMode, List<String> transports, boolean isPrecise) {
         double straight = Geo.distanceMeters(lat1, lng1, lat2, lng2);
         String mode = chooseMode(chosenMode, straight, transports);
+        Route result;
         if (!isPrecise || straight < NO_API_UNDER_M) {
-            return estimate(lat1, lng1, lat2, lng2, mode);
+            result = estimate(lat1, lng1, lat2, lng2, mode);
+        } else {
+            String key = String.format("%s:%.4f,%.4f>%.4f,%.4f", mode, lat1, lng1, lat2, lng2);
+            result = cache.get(key, CACHE_MS, () -> callRouteApi(lat1, lng1, lat2, lng2, mode));
         }
-        String key = String.format("%s:%.4f,%.4f>%.4f,%.4f", mode, lat1, lng1, lat2, lng2);
-        return cache.get(key, CACHE_MS, () -> callRouteApi(lat1, lng1, lat2, lng2, mode));
+        // 시연 계정(시연 시계를 쓰는 요청): 시나리오 구간(타임스퀘어 → 서울역)은 늘 미리 적어 둔 값으로 (11/09 ① 상재: 대본 숫자 고정)
+        //   그 밖의 구간·다른 계정은 지금처럼 실제 길찾기 값
+        Integer demoMinutes = DemoClock.offsetSeconds() != 0 ? DemoRoutes.findMinutes(lat1, lng1, lat2, lng2, mode) : null;
+        return demoMinutes == null ? result : withMinutes(result, demoMinutes);
+    }
+
+    /** 경로선·거리는 그대로 두고 이동 분만 바꾼 복사본 (캐시에 든 원본은 안 바꿈) */
+    private static Route withMinutes(Route result, int minutes) {
+        Route copy = route(minutes, result.getMeters(), result.getWalkMeters(), result.getCoords(), result.getMode(), result.getSource(), result.getDetail());
+        copy.setWalkMinutes(Math.min(result.getWalkMinutes(), minutes));
+        return copy;
     }
 
     /** API 없이 추정: 도로 우회 1.3배, 도보 4.5km/h, 자동차 22km/h+5분, 대중교통 17km/h+대기 8분 */
@@ -138,17 +153,24 @@ public class RouteClient {
         }
         List<double[]> coords = new ArrayList<>();
         List<String> rides = new ArrayList<>();
+        int walkSeconds = 0; // 걷는 구간(WALK) 시간 합 (초)
         for (JsonNode leg : itinerary.path("legs")) {
             coords.addAll(tmapLegLine(leg));
             String legMode = leg.path("mode").asString("");
-            if (!legMode.equals("WALK")) {
+            if (legMode.equals("WALK")) {
+                walkSeconds += leg.path("sectionTime").asInt(0);
+            } else {
                 int stopCount = leg.path("passStopList").path("stationList").size() - 1;
                 rides.add(ride(legMode.equals("BUS"), leg.path("route").asString(""), leg.path("start").path("name").asString(""),
                         leg.path("end").path("name").asString(""), stopCount));
             }
         }
-        return route((int) Math.round(itinerary.path("totalTime").asDouble(0) / 60), itinerary.path("totalDistance").asInt(0),
+        Route result = route((int) Math.round(itinerary.path("totalTime").asDouble(0) / 60), itinerary.path("totalDistance").asInt(0),
                 itinerary.path("totalWalkDistance").asInt(0), lineOrStraight(coords, lat1, lng1, lat2, lng2), "transit", "tmap", String.join(" · ", rides));
+        if (walkSeconds > 0) {
+            result.setWalkMinutes((int) Math.round(walkSeconds / 60.0)); // 없으면 걷는 거리로 계산한 기본값 그대로
+        }
+        return result;
     }
 
     // TMAP 대중교통 한 구간의 선: passShape가 있으면 그것, 없으면 걷기 steps를 이어 붙임
@@ -172,15 +194,18 @@ public class RouteClient {
         params.put("EX", lng2);
         params.put("EY", lat2);
         params.put("apiKey", odsayKey);
-        JsonNode json = externalApi.getJson(externalApi.buildUrl(ODSAY + "/searchPubTransPathT", params), Map.of(), "ODsay");
+        JsonNode json = externalApi.getJson(externalApi.buildStrictUrl(ODSAY + "/searchPubTransPathT", params), Map.of(), "ODsay");
         JsonNode path = json.path("result").path("path").path(0);
         if (path.isMissingNode()) {
             throw fail(502, "ODsay 결과 없음");
         }
         List<String> rides = new ArrayList<>(); // trafficType 1 지하철, 2 버스, 3 걷기
+        int walkMinutes = 0; // 걷기(3) 구간 시간 합 (분)
         for (JsonNode sub : path.path("subPath")) {
             int type = sub.path("trafficType").asInt(0);
-            if (type != 3) {
+            if (type == 3) {
+                walkMinutes += sub.path("sectionTime").asInt(0);
+            } else {
                 String routeName = sub.path("lane").path(0).path(type == 2 ? "busNo" : "name").asString("");
                 rides.add(ride(type == 2, routeName, sub.path("startName").asString(""), sub.path("endName").asString(""),
                         sub.path("stationCount").asInt(0)));
@@ -188,8 +213,12 @@ public class RouteClient {
         }
         JsonNode info = path.path("info");
         List<double[]> coords = odsayLine(info.path("mapObj").asString(""));
-        return route(info.path("totalTime").asInt(0), info.path("totalDistance").asInt(0), info.path("totalWalk").asInt(0),
+        Route result = route(info.path("totalTime").asInt(0), info.path("totalDistance").asInt(0), info.path("totalWalk").asInt(0),
                 lineOrStraight(coords, lat1, lng1, lat2, lng2), "transit", "odsay", String.join(" · ", rides));
+        if (walkMinutes > 0) {
+            result.setWalkMinutes(walkMinutes); // 없으면 걷는 거리로 계산한 기본값 그대로
+        }
+        return result;
     }
 
     // ODsay 노선 모양(loadLane). 실패하면 빈 목록 → 직선으로 그림
@@ -199,7 +228,7 @@ public class RouteClient {
             Map<String, Object> params = new LinkedHashMap<>();
             params.put("mapObject", "0:0@" + mapObj);
             params.put("apiKey", odsayKey);
-            JsonNode lane = externalApi.getJson(externalApi.buildUrl(ODSAY + "/loadLane", params), Map.of(), "ODsay");
+            JsonNode lane = externalApi.getJson(externalApi.buildStrictUrl(ODSAY + "/loadLane", params), Map.of(), "ODsay");
             for (JsonNode oneLane : lane.path("result").path("lane")) {
                 for (JsonNode section : oneLane.path("section")) {
                     for (JsonNode point : section.path("graphPos")) {
@@ -258,6 +287,8 @@ public class RouteClient {
         r.setMinutes(minutes);
         r.setMeters(meters);
         r.setWalkMeters(walkMeters);
+        // 걷는 시간 기본값: 도보면 전체 시간, 아니면 걷는 거리 ÷ 걷는 속도 (대중교통 API 결과는 위에서 API 값으로 덮어씀)
+        r.setWalkMinutes(mode.equals("walk") ? minutes : (int) Math.ceil((double) walkMeters / WALK_M_PER_MIN));
         r.setCoords(coords);
         r.setMode(mode);
         r.setSource(source);

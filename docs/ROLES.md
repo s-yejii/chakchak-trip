@@ -94,7 +94,8 @@ Controller와 Service 인터페이스는 뼈대에 있으니 손대지 않아요
 | 2 | 조건 → 일정 초안 | `POST /api/plans/generate` | 결과는 ② 일정 점검 화면으로 넘어감. 초안 Stop이 ②의 저장 규칙과 맞아야 함 |
 | 3 | 예약 캡처 → 고정 일정 | `POST /api/plans/capture` | 확인 필요 |
 | 4 | 테마 코스 목록·상세 | `GET /api/themes`, `/{id}` | 확인 필요. 홈(②)에도 보여 줌 |
-| 여유 | 링크(인스타·릴스) 장소 추출, 숙소 핀, RAG | 확인 필요 | 링크 추출은 외부 사이트 막힘으로 안 될 수 있음 (10/21 리스크) |
+| 여유 | 링크(인스타·릴스) 장소 추출 | `POST /api/plans/links` | 있음. 인스타가 막으면 사용자가 붙여 넣은 글로 찾음 (10/21 리스크 대응) |
+| 여유 | 숙소 핀, RAG | 확인 필요 | |
 
 ## ④ 여행 중 판별 (live)
 
@@ -128,7 +129,7 @@ Controller와 Service 인터페이스는 뼈대에 있으니 손대지 않아요
 | 2 | 결제 메모 | `GET·POST /api/trips/{id}/payments` | 확인 필요 |
 | 3 | 결제 카드 | `GET·POST·PUT /api/cards` | 확인 필요 |
 | 4 | 길 안내 | `GET /api/route` | 확인 필요. 공통 TMAP·ODsay 사용 |
-| 여유 | 편의시설(화장실·쓰레기통), 앨범, 들른 곳 | 확인 필요 | 편의시설은 공공데이터 수집 필요. 칩 줄(`AmenityChips`) 맨 앞은 ④ AI 채팅 칩 (10/30). `NearSearch.vue`는 화면에서 안 쓰게 됨 → 지울지 ④와 확인 |
+| 여유 | 편의시설(화장실·쓰레기통), 앨범, 들른 곳 | 확인 필요 | 편의시설은 공공데이터 수집 필요. 칩 줄 맨 앞은 ④ AI 채팅 칩 (10/30). `NearSearch.vue`는 화면에서 안 쓰게 됨 → 지울지 ④와 확인 |
 
 ⑤는 ★가 적어서, 회고·결제를 끝내면 ④(가짜 GPS 재생)나 ②(장소 검색)를 도울 수 있어요. 2주차에 진행 상황을 보고 정해요.
 
@@ -141,18 +142,19 @@ Controller와 Service 인터페이스는 뼈대에 있으니 손대지 않아요
 | 주인 | 메서드 | 하는 일 | 부르는 번호 |
 |---|---|---|---|
 | 공통 | `LoginUser.id()` | 지금 로그인한 회원 번호 (Controller에서 꺼내 Service에 넘김) | 전원 |
-| 공통 | `AiService.isReady()`, `askText(prompt)`, `askJson(prompt, DTO클래스)`, `askJsonWithWeather(prompt, lat, lng, DTO클래스)` | Gemini 호출. 실패하면 ApiException → 부르는 쪽이 규칙 기본값 | ③④ |
+| 공통 | `AiService.isReady()`, `askText(prompt)`, `askJson(prompt, DTO클래스)`, `askJsonWithWeather(prompt, lat, lng, DTO클래스)`, `askJsonWithImage(prompt, 사진, 사진종류, DTO클래스)` | Gemini 호출. 실패하면 ApiException → 부르는 쪽이 규칙 기본값 | ③④ |
 | 공통 | `RouteClient.getRoute(…)`, `estimate(…)`, `chooseMode(…)` | 두 지점 사이 이동시간·경로선 (TMAP → ODsay → 추정) | ②④⑤ |
 | 공통 | `WeatherClient.getForecast(lat, lng)` | 기상청 단기예보 | ④ |
 | 공통 | `PlaceSearchClient.searchByName(name, lat, lng)` | DB에 없는 장소 찾기 (TourAPI → 카카오) | ② |
 | ① | `MemberService.getMember(username)` | 아이디로 회원 | 공통 로그인 |
 | ① | `MemberService.getStyle(memberId)` | 여행 스타일 | ③ |
-| ① | `NotificationService.send(memberId, title, text)` | 알림 보내기 | ④⑤ |
+| ① | `NotificationService.send(memberId, title, text)`, `send(notification)` | 알림 보내기 (`Notification`에 kind·level·link·noticeKey를 담으면 같은 noticeKey는 한 번만) | ④⑤ |
 | ② | `TripService.getTrip(memberId, tripId)` | 여행 + 일정 칸 | ③④⑤ |
 | ② | `TripService.createTrip(memberId, trip)` | 여행 저장 | ③ |
 | ② | `TripService.createStop(memberId, tripId, stop)`, `updateStop(memberId, tripId, stopId, stop)`, `skipStops(memberId, tripId, stopIds)` | 일정 칸 넣기·고치기·빼기 | ④ |
+| ② | `TripService.arriveStop(memberId, tripId, stopId)`, `departStop(memberId, tripId, stopId)` | GPS 도착·출발 기록 (출발은 state = done) | ④ |
 | ② | `TripService.createChats(memberId, tripId, messages)` | 대화 기록 저장 | ③④ |
-| ② | `PlaceService.getPlace(placeId)`, `getNearbyPlaceList(lat, lng, radius, category)`, `getAreaPlaceList(region)`, `getPlaceByName(name, lat, lng)` | 장소 하나·반경 안(가까운 순)·지역·이름으로 | ③④ |
+| ② | `PlaceService.getPlace(placeId)`, `getNearbyPlaceList(lat, lng, radius, category)`, `getAreaPlaceList(region)`, `getPlaceByName(name, lat, lng)` | 장소 하나·반경 안(가까운 순)·지역·이름으로 | ③④⑤ (⑤는 getNearbyPlaceList: 회고 머문 곳 이름, 11/07) |
 | ② | `PlaceService.getPlaceCard(place, lat, lng)`, `getOpenInfo(place, date, arriveMinutes, stayMinutes)`, `isIndoor(category)`, `getNaverUrl(name, address)` | 장소 카드, 영업 정보, 실내인지, 네이버 지도 링크 | ③④ |
 | ④ | `TrackService.getTrackList(tripId)` | GPS 기록 | ⑤ |
 | ④ | `TrackService.deleteTrackList(memberId)` | 위치 기록 지우기 | ① |

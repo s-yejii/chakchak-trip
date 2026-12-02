@@ -1,52 +1,36 @@
-// 가짜 데이터: 테마 코스 (③). 홈·내 여행 빈 화면의 테마 카드와 테마 코스 화면(S04-d)이 써요
-// 백엔드가 붙으면 theme_course, theme_course_place 테이블에서 읽어요
-// stops 모양은 data/trips.js 설명과 같아요
+// 테마로 떠나기 (③). 홈·로그인 전 홈의 동그라미와 테마 화면(S04-d)이 써요
+// 11/13: 예전엔 방송 프로그램 이름(전참시·또간집 등)으로 7개를 두고 누르면 전부 "준비 중"이었어요.
+//   이제 우리 DB에 장소가 충분한 진짜 코스 3개만 두고, 누르면 지역·종류가 채워진 채 AI 일정 만들기로 바로 시작해요
+//   label: 동그라미 아래 이름 / img: 동그라미 사진 (public/img) / area: 여행 정보의 지역 / kinds·tags: "어디 위주로"·"이런 곳" 코드
+//   kindText: 이 코스에 들어가는 곳 (kinds를 사람 말로, 테마 화면에 보여 줌)
+//   11/14 디자인 검토: HOT·NEW 딱지는 근거 데이터가 없어서 뺐어요
+//   (DB 장소 수 11/13 확인: 익선동 51 · 을지로 63 · 성수 180)
+//   11/19 피드백: "노포·힙지로" 같은 AI 같은 말 → 쉬운 말로, 테마 화면의 긴 설명 줄은 뺌
+//   placeIds·stayId (11/20 피드백 "코스에 들어가는 장소·숙소를 보여 주기"): 테마 동네에서 리뷰가 많은 실제 DB 가게·가까운 숙소 (11/20 SQL로 고름).
+//     화면은 DB 사진만 쓰고 없으면 아이콘 (성수는 DB에 사진이 있는 가게가 없어서 아이콘, 2km 안 숙소가 없어서 숙소 칸 없음)
 
-export const themes = {
-  alley: {
-    id: 'alley',
-    title: '천호 골목 걷기',
-    short: '천호 골목',
-    img: '/img/alley.jpg',
-    who: '하루',
-    move: 40,
-    count: '5곳 · 하루',
-    stops: [
-      { id: 'alley', time: '11:00', name: '천호 골목 산책', img: '/img/alley.jpg', meta: '산책 · 40분', imp: 'maybe', wx: 'sun', x: 70, y: 190 },
-      { id: 'dessert', time: '11:47', name: '천호 디저트 카페', img: '/img/dessert.jpg', meta: '카페 · 50분', imp: 'maybe', wx: 'sun', x: 118, y: 212, leg: { mode: 'walk', min: 7, walk: 7 } },
-      { id: 'daelim', time: '12:46', name: '성내동 카페', img: '/img/daelim.jpg', meta: '카페 · 1시간 20분', imp: 'must', wx: 'sun', x: 215, y: 205, leg: { mode: 'walk', min: 9, walk: 9 } },
-      { id: 'gallery', time: '14:12', name: '천호 작은 갤러리숍', img: '/img/gallery.jpg', meta: '전시 · 40분', imp: 'maybe', wx: 'sun', x: 175, y: 118, leg: { mode: 'walk', min: 6, walk: 6 } },
-      { id: 'sopum', time: '15:10', name: '천호 소품 편집숍', img: '/img/sopum.jpg', meta: '쇼핑 · 30분', imp: 'maybe', wx: 'cloud', x: 252, y: 236, leg: { mode: 'walk', min: 18, walk: 18 } },
-    ],
+export const themeList = [
+  {
+    id: 'ikseon', label: '익선동 골목', title: '익선동 한옥 골목 걷기', tagline: '한옥 골목의 밥집·카페 들르기', img: '/img/alley.jpg', kindText: '밥집 · 카페 · 전시',
+    area: { name: '익선동', fullName: '서울 종로구 익선동', type: 'dong', lat: 37.5741, lng: 126.9901 },
+    kinds: ['food', 'cafe', 'culture'], tags: ['mood'],
+    placeIds: ['naver-1915561327', 'naver-800663301', 'naver-1262377225', 'naver-1754874578'], stayId: 'tour-3079777',
   },
-  forest: {
-    id: 'forest',
-    title: '천호공원 반나절',
-    short: '천호공원 반나절',
-    img: '/img/seoulforest.jpg',
-    who: '반나절',
-    move: 15,
-    count: '3곳 · 3시간',
-    stops: [
-      { id: 'forest', time: '10:00', name: '강풀만화거리 산책', img: '/img/alley.jpg', meta: '산책 · 1시간', imp: 'must', wx: 'sun', x: 140, y: 170 },
-      { id: 'fshop', time: '11:06', name: '천호공원 상점가', img: '/img/forestshop.jpg', meta: '쇼핑 · 40분', imp: 'maybe', wx: 'sun', x: 98, y: 140, leg: { mode: 'walk', min: 6, walk: 6 } },
-      { id: 'dessert', time: '11:55', name: '천호 디저트 카페', img: '/img/dessert.jpg', meta: '카페 · 50분', imp: 'maybe', wx: 'sun', x: 118, y: 212, leg: { mode: 'walk', min: 9, walk: 9 } },
-    ],
+  {
+    id: 'euljiro', label: '을지로 노포', title: '을지로 오래된 맛집 돌기', tagline: '오래된 밥집·술집에서 저녁 먹기', img: '/img/euljiro.jpg', kindText: '밥집 · 술집 · 카페',
+    area: { name: '을지로동', fullName: '서울 중구 을지로동', type: 'dong', lat: 37.5663, lng: 126.9919 },
+    kinds: ['food', 'bar', 'cafe'], tags: [],
+    placeIds: ['naver-1319831936', 'naver-1347353294', 'naver-2041488467', 'naver-1382044467'], stayId: 'tour-2819007',
   },
-  nopo: {
-    id: 'nopo',
-    title: '천호 노포 한 바퀴',
-    short: '천호 노포',
-    img: '/img/euljiro.jpg',
-    who: '하루',
-    move: 67,
-    count: '4곳 · 하루',
-    badge: '노포',
-    stops: [
-      { id: 'nopo', time: '12:00', name: '천호 40년 순댓국', img: '/img/euljiro.jpg', meta: '노포·한식 · 50분', imp: 'must', wx: 'sun', x: 330, y: 280 },
-      { id: 'gamja', time: '13:20', name: '천호 쭈꾸미골목', img: '/img/gamjatang.jpg', meta: '점심 · 1시간 10분', imp: 'maybe', wx: 'sun', x: 90, y: 250, leg: { mode: 'walk', min: 30, walk: 30 } },
-      { id: 'shoes', time: '14:59', name: '성내동 소품샵', img: '/img/sopum.jpg', meta: '소품샵 · 1시간', imp: 'maybe', wx: 'sun', x: 290, y: 140, leg: { mode: 'walk', min: 29, walk: 29 } },
-      { id: 'under', time: '16:07', name: '천호 로데오거리', img: '/img/understand.jpg', meta: '올리브영·다이소 · 40분', imp: 'maybe', wx: 'cloud', x: 300, y: 250, leg: { mode: 'walk', min: 8, walk: 8 } },
-    ],
+  {
+    id: 'seongsu', label: '성수 카페', title: '성수 카페·옷가게 거리', tagline: '카페와 옷가게를 번갈아 들르기', img: '/img/cafe.jpg', kindText: '카페 · 옷가게 · 밥집',
+    area: { name: '성수동', fullName: '서울 성동구 성수동', type: 'dong', lat: 37.5446, lng: 127.0557 },
+    kinds: ['cafe', 'shop', 'food'], tags: ['mood'],
+    placeIds: ['naver-1836736663', 'naver-1996321844', 'naver-1241532707', 'naver-2087524275'], stayId: null,
   },
+]
+
+// id로 테마 하나 찾기 (없으면 null. 예전 테마 주소로 와도 화면이 깨지지 않게 테마 목록을 보여 줘요)
+export function findTheme(id) {
+  return themeList.find((theme) => theme.id === id) || null
 }

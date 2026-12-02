@@ -3,18 +3,27 @@
 // 지금은 화면 검사만 해요. 백엔드가 붙으면 POST /api/auth/login
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { post } from '@/api/http' // 서버 호출 공통 함수 (팀 뼈대에 있음)
+import { applyDemoAccount } from '@/utils/devMode'
+import { getPathAfterLogin } from '@/utils/permissionSeen'
 
 const router = useRouter()
 
-const userId = ref('haneul_trip')
-const password = ref('trip2024!')
+const userId = ref('')   // 가짜 기본값(haneul_trip) 지우기
+const password = ref('')
 const showPassword = ref(false)
 const error = ref('')
 
-function login() {
-  if (!userId.value) return (error.value = '아이디를 넣어 주세요')
-  if (password.value.length < 8) return (error.value = '비밀번호가 맞지 않아요 · 남은 시도 4번')
-  router.push('/permission')
+// async/await: 서버 답이 올 때까지 기다렸다가 다음 줄을 실행해요
+async function login() {
+  if (!userId.value || !password.value) return (error.value = '아이디와 비밀번호를 입력해 주세요.')
+  try {
+    await post('/auth/login', { username: userId.value, password: password.value })
+    await applyDemoAccount() // 시연 계정이면 개발자 모드·가짜 GPS 자동으로 켜기 (③ 11/08)
+    router.replace(getPathAfterLogin(userId.value)) // 권한 화면은 처음 로그인 때만 (11/12)
+  } catch (e) {
+    error.value = e.message // 실패하면 서버가 보낸 문장을 그대로 보여 줘요
+  }
 }
 </script>
 
@@ -22,7 +31,7 @@ function login() {
   <div class="scr scr-Login">
     <div class="app app--white">
       <header class="topbar">
-        <RouterLink to="/onboarding" class="iconbtn" aria-label="뒤로가기"><i class="ic ic--l i-back" aria-hidden="true"></i></RouterLink>
+        <RouterLink to="/guest" class="iconbtn" aria-label="뒤로가기"><i class="ic ic--l i-back" aria-hidden="true"></i></RouterLink>
       </header>
 
       <div class="scroll" style="padding: 8px 24px 0; gap: 24px">

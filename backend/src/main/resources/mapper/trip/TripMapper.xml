@@ -12,16 +12,179 @@
     <result property="transports" column="transports" typeHandler="com.tripbiseo.config.CsvTypeHandler"/>
   </resultMap>
 
-  <!-- [완성 예시] GET /api/trips: 내 여행 목록. stop_count = 'skipped'가 아닌 일정 칸 수 -->
+  <!-- 여행 칸 공통 (sql + include: 여러 SELECT에서 같은 컬럼 목록을 다시 쓰기) -->
+  <sql id="tripColumns">
+    t.trip_id AS id, t.member_id, t.title,
+    t.start_date::text AS start_date, t.end_date::text AS end_date,
+    t.people, t.transports, t.status,
+    (t.status = 'planned' AND t.started_at IS NOT NULL) AS archived
+  </sql>
+
+  <!-- ============================== 여행 ============================== -->
+
+  <!-- GET /api/trips: 내 여행 목록. stop_count = 'skipped'가 아닌 일정 칸 수 -->
   <select id="selectTripList" resultMap="tripResult">
-    SELECT t.trip_id AS id, t.member_id, t.title,
-           t.start_date::text AS start_date, t.end_date::text AS end_date,
-           t.people, t.transports, t.status,
+    SELECT <include refid="tripColumns"/>,
            (SELECT COUNT(*) FROM trip_stop s
              WHERE s.trip_id = t.trip_id AND s.state &lt;&gt; 'skipped') AS stop_count
     FROM trip t
-    WHERE t.member_id = #{memberId}
+    WHERE t.member_id = #{memberId} AND t.deleted_at IS NULL
     ORDER BY t.start_date DESC, t.trip_id DESC
   </select>
+
+  <!-- 여행 하나. member_id까지 조건에 넣어 남의 여행이면 결과가 없어요 -->
+  <select id="selectTrip" resultMap="tripResult">
+    SELECT <include refid="tripColumns"/>
+    FROM trip t
+    WHERE t.trip_id = #{tripId} AND t.member_id = #{memberId} AND t.deleted_at IS NULL
+  </select>
+
+  <!-- 여행 시작 전 확인: 이 회원의 진행 중인 다른 여행 -->
+  <select id="selectOtherOngoingTrip" resultMap="tripResult">
+    SELECT <include refid="tripColumns"/>
+    FROM trip t
+    WHERE t.member_id = #{memberId} AND t.status = 'ongoing' AND t.trip_id &lt;&gt; #{tripId} AND t.deleted_at IS NULL
+    LIMIT 1
+  </select>
+
+  <!-- useGeneratedKeys: 저장하면서 DB가 만든 trip_id를 trip.id에 넣어 줌 -->
+  <insert id="insertTrip" useGeneratedKeys="true" keyProperty="id" keyColumn="trip_id">
+    INSERT INTO trip (member_id, title, start_date, end_date, people, transports)
+    VALUES (#{memberId}, #{title}, #{startDate}::date, #{endDate}::date, #{people},
+            #{transports, typeHandler=com.tripbiseo.config.CsvTypeHandler})
+  </insert>
+
+  <update id="updateTrip">
+    UPDATE trip
+    SET title = #{title}, start_date = #{startDate}::date, end_date = #{endDate}::date, people = #{people},
+        transports = #{transports, typeHandler=com.tripbiseo.config.CsvTypeHandler}, updated_at = NOW()
+    WHERE trip_id = #{id} AND member_id = #{memberId}
+  </update>
+
+  <update id="updateTripStatus">
+    UPDATE trip
+    SET status = #{status}, updated_at = NOW(),
+        started_at  = CASE WHEN #{status} = 'ongoing' THEN NOW() ELSE started_at END,
+        finished_at = CASE WHEN #{status} = 'done' THEN NOW() ELSE finished_at END
+    WHERE trip_id = #{tripId}
+  </update>
+
+  <!-- ============================== 휴지통 (deleted_at에 값이 있으면 휴지통) ============================== -->
+
+  <update id="updateTripTrashed">
+    UPDATE trip SET deleted_at = NOW()
+    WHERE trip_id = #{tripId} AND member_id = #{memberId} AND deleted_at IS NULL
+  </update>
+
+  <update id="updateTripRestored">
+    UPDATE trip SET deleted_at = NULL
+    WHERE trip_id = #{tripId} AND member_id = #{memberId} AND deleted_at IS NOT NULL
+  </update>
+
+  <select id="selectTrashList" resultMap="tripResult">
+    SELECT <include refid="tripColumns"/>, to_char(t.deleted_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS deleted_at
+    FROM trip t
+    WHERE t.member_id = #{memberId} AND t.deleted_at IS NOT NULL
+    ORDER BY t.deleted_at DESC, t.trip_id DESC
+  </select>
+
+  <select id="selectTrashTrip" resultMap="tripResult">
+    SELECT <include refid="tripColumns"/>, to_char(t.deleted_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS deleted_at
+    FROM trip t
+    WHERE t.trip_id = #{tripId} AND t.member_id = #{memberId} AND t.deleted_at IS NOT NULL
+  </select>
+
+  <!-- 영구 삭제: 일정·GPS·대화는 FK CASCADE로 같이 지워져요. 휴지통에 있는 것만 -->
+  <delete id="deleteTrip">
+    DELETE FROM trip WHERE trip_id = #{tripId} AND member_id = #{memberId} AND deleted_at IS NOT NULL
+  </delete>
+
+  <delete id="deleteAllTrash">
+    DELETE FROM trip WHERE member_id = #{memberId} AND deleted_at IS NOT NULL
+  </delete>
+
+  <!-- 넘친 휴지통: 최근에 지운 keep개만 남기고 오래된 것부터 영구 삭제 (OFFSET: 앞에서 그만큼 건너뜀) -->
+  <delete id="deleteOldTrash">
+    DELETE FROM trip WHERE trip_id IN (
+      SELECT trip_id FROM trip
+      WHERE member_id = #{memberId} AND deleted_at IS NOT NULL
+      ORDER BY deleted_at DESC, trip_id DESC
+      OFFSET #{keep}
+    )
+  </delete>
+
+  <!-- ============================== 일정 칸 ============================== -->
+
+  <!-- Stop과 이름이 다른 컬럼은 AS로 맞추고, 시각은 to_char로 yyyy-MM-ddTHH:mm:ss 글자로 바꿔요 -->
+  <sql id="stopColumns">
+    stop_id AS id, trip_id, day_no AS day, place_id, name, category, address, lat, lng,
+    start_time AS time, stay_min AS stay, fixed, move_mode AS mode, memo, state, importance,
+    to_char(arrived_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS arrived_at,
+    to_char(departed_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS departed_at
+  </sql>
+
+  <select id="selectStopList" resultType="com.tripbiseo.trip.dto.Stop">
+    SELECT <include refid="stopColumns"/>
+    FROM trip_stop
+    WHERE trip_id = #{tripId}
+    <!-- 새벽 4시 전 칸은 그날 밤 늦게 간 곳이라 그날 맨 뒤로 (11/12 ② 찬기, 자정 넘는 일정) -->
+    ORDER BY day_no, CASE WHEN start_time &lt; '04:00' THEN 1 ELSE 0 END, start_time, stop_id
+  </select>
+
+  <select id="selectStop" resultType="com.tripbiseo.trip.dto.Stop">
+    SELECT <include refid="stopColumns"/>
+    FROM trip_stop
+    WHERE trip_id = #{tripId} AND stop_id = #{stopId}
+  </select>
+
+  <insert id="insertStop" useGeneratedKeys="true" keyProperty="id" keyColumn="stop_id">
+    INSERT INTO trip_stop (trip_id, day_no, place_id, name, category, address, lat, lng,
+                           start_time, stay_min, fixed, move_mode, memo, state, importance)
+    VALUES (#{tripId}, #{day}, #{placeId}, #{name}, #{category}, #{address}, #{lat}, #{lng},
+            #{time}, #{stay}, #{fixed}, #{mode}, #{memo}, 'todo', #{importance})
+  </insert>
+
+  <update id="updateStop">
+    UPDATE trip_stop
+    SET day_no = #{day}, start_time = #{time}, stay_min = #{stay}, fixed = #{fixed},
+        move_mode = #{mode}, memo = #{memo}, state = #{state}, importance = #{importance}
+    WHERE trip_id = #{tripId} AND stop_id = #{id}
+  </update>
+
+  <delete id="deleteStop">
+    DELETE FROM trip_stop WHERE trip_id = #{tripId} AND stop_id = #{stopId}
+  </delete>
+
+  <!-- foreach: stopIds 목록을 (1, 2, 3)처럼 풀어 씀 -->
+  <update id="updateStopState">
+    UPDATE trip_stop SET state = #{state}
+    WHERE trip_id = #{tripId} AND stop_id IN
+    <foreach collection="stopIds" item="stopId" open="(" separator="," close=")">#{stopId}</foreach>
+  </update>
+
+  <update id="updateStopArrived">
+    UPDATE trip_stop SET arrived_at = #{now}
+    WHERE trip_id = #{tripId} AND stop_id = #{stopId} AND arrived_at IS NULL
+  </update>
+
+  <update id="updateStopDeparted">
+    UPDATE trip_stop SET departed_at = #{now}, state = 'done'
+    WHERE trip_id = #{tripId} AND stop_id = #{stopId} AND departed_at IS NULL
+  </update>
+
+  <!-- ============================== 대화 기록 ============================== -->
+
+  <select id="selectChatList" resultType="com.tripbiseo.trip.dto.ChatMessage">
+    SELECT role, text, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI') AS at
+    FROM trip_chat
+    WHERE trip_id = #{tripId}
+    ORDER BY created_at, chat_id
+  </select>
+
+  <!-- at이 없으면 지금 시각 (jdbcType: null을 넘길 때 타입을 알려 줘야 PostgreSQL이 받음) -->
+  <insert id="insertChat">
+    INSERT INTO trip_chat (trip_id, role, text, created_at)
+    VALUES (#{tripId}, #{chat.role}, #{chat.text}, COALESCE(#{chat.at, jdbcType=VARCHAR}::timestamp, NOW()))
+  </insert>
 
 </mapper>

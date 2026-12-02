@@ -8,7 +8,18 @@ import { todayStops, reserveTime, planArrive, lateArrive, lateMinutes } from '@/
 import { toTime } from '@/utils/time'
 
 // 입력창 아래 예시 칩
-export const examples = ['근처 카페 추천해 줘', '비 와서 실내로 바꿔 줘', '다음 일정 뭐야?']
+// 11/16 리뷰 RAG: 분위기로 찾는 예시를 앞에 ("혼자 가도 편한"은 리뷰의 "혼밥"과 말이 달라도 뜻으로 찾음).
+// 채팅 분류(LiveChatClassifier)가 가게 찾기로 알아듣게 "근처"·"추천"을 꼭 넣어요
+// 11/16: 여행 중 자주 할 말 7개로 늘림 (분위기 4 · 가는 길 1 · 일정 2). 칩 줄은 옆으로 넘겨 봐요
+export const examples = [
+  '근처 조용히 작업할 카페',
+  '혼자 가도 편한 식당 추천',
+  '가는 길에 들를 디저트 카페',
+  '아이랑 가기 좋은 식당 추천',
+  '2차로 가기 좋은 술집 추천',
+  '다음 일정 뭐야?',
+  '지금 여유 얼마나 있어?',
+]
 
 // 반경 칩 (m). API는 100~3000m까지 받아요
 export const radiusOptions = [300, 500, 1000]
@@ -20,17 +31,11 @@ const CATEGORIES = [
   { category: '술집', kind: 'pub', words: /술|맥주|펍/ },
 ]
 const REPLAN_WORDS = /비|실내|우산|늦|바꿔|더 있|다시/
-const RAIN_WORDS = /비|실내|우산/
 const NEXT_WORDS = /다음|어디/
 const TIME_WORDS = /남았|여유|몇 시|공연/
 
 const MAP_METERS_PER_PX = 4 // 지도 그림 1px ≈ 4m
 const TOP_COUNT = 3 // 추천은 평점 상위 3곳
-
-// 비·실내 요청인지 (비 요청은 "비 올 때 바꾸기" 화면으로 보내요, 10/30 결정)
-export function isRainRequest(message) {
-  return RAIN_WORDS.test(message)
-}
 
 // 사용자 말 → assist 응답 { kind, ... }
 // kind: 'ask-radius'(추천) / 'alternatives'(일정 바꾸기) / 'text'(그 밖의 질문)

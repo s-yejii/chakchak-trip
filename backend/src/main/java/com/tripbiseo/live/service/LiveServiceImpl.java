@@ -1,287 +1,632 @@
 package com.tripbiseo.live.service;
 
+import static com.tripbiseo.common.exception.ApiException.fail;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tripbiseo.common.ai.AiService;
-import com.tripbiseo.common.external.RouteClient;
-import com.tripbiseo.common.external.WeatherClient;
-import com.tripbiseo.live.dto.AltStop;
+import com.tripbiseo.common.util.Geo;
 import com.tripbiseo.live.dto.Alternative;
 import com.tripbiseo.live.dto.AlternativesRequest;
-import com.tripbiseo.live.dto.AlternativesResponse;
-import com.tripbiseo.live.dto.AppliedStop;
 import com.tripbiseo.live.dto.ApplyRequest;
-import com.tripbiseo.live.dto.ApplyResponse;
-import com.tripbiseo.live.dto.AreaInfo;
 import com.tripbiseo.live.dto.AssistRequest;
 import com.tripbiseo.live.dto.AssistResponse;
-import com.tripbiseo.live.dto.FixedStatus;
+import com.tripbiseo.live.dto.ChatIntent;
 import com.tripbiseo.live.dto.InsertRequest;
 import com.tripbiseo.live.dto.InsertResponse;
-import com.tripbiseo.live.dto.LeaveInfo;
-import com.tripbiseo.live.dto.LiveAlert;
 import com.tripbiseo.live.dto.LocationRequest;
-import com.tripbiseo.live.dto.NextRoute;
+import com.tripbiseo.live.dto.PlaceAskResult;
+import com.tripbiseo.live.dto.PlaceTagCount;
 import com.tripbiseo.live.dto.RecommendPlace;
 import com.tripbiseo.live.dto.RecommendRequest;
 import com.tripbiseo.live.dto.RecommendResponse;
-import com.tripbiseo.live.dto.StatusResponse;
-import com.tripbiseo.live.dto.StatusStop;
-import com.tripbiseo.member.service.NotificationService;
+import com.tripbiseo.live.dto.SkipRequest;
+import com.tripbiseo.trip.dto.OpenInfo;
+import com.tripbiseo.trip.dto.Place;
+import com.tripbiseo.trip.dto.Stop;
+import com.tripbiseo.trip.dto.Trip;
 import com.tripbiseo.trip.service.PlaceService;
 import com.tripbiseo.trip.service.TripService;
 
 import lombok.RequiredArgsConstructor;
 
 /**
- * ④ 여행 중 판별. 지금은 docs/API.md 예시 같은 가짜 값이에요.
- * 예전 코드: git show backend-v0:backend/src/main/java/com/tripbiseo/service/LiveService.java (679줄 → 여기와 TrackService로 나눔)
- * 공통 주의
- *  - 오늘 칸은 tripService.getTrip으로 읽고, 고칠 때도 TripService(createStop·updateStop·skipStops)로. 예전처럼 TripMapper를 직접 쓰지 않기
- *  - 장소 판단은 placeService 메서드로 (예전 PlaceService.openInfo·isIndoor static 호출 대신)
- *  - Gemini 프롬프트에 좌표(위도·경도)를 넣지 않기. 날씨는 aiService.askJsonWithWeather(인자 없는 도구, 위치는 서버만 앎)
+ * ④ 여행 중 AI 채팅, 근처 추천, 일정에 넣기. (대안은 AlternativeServiceImpl, 지금 상황은 StatusServiceImpl)
+ * AI 원칙:
+ *   - 규칙 먼저, 애매할 때만 Gemini. Gemini는 분류와 답 문장만 맡아요
+ *   - 추천·시각 계산은 코드로 해요
+ *   - 좌표는 프롬프트에 넣지 않아요
  */
 @Service
 @RequiredArgsConstructor
 public class LiveServiceImpl implements LiveService {
 
-    private final TripService tripService;                 // TODO: ④ 오늘 칸 읽기·고치기
-    private final PlaceService placeService;               // TODO: ④ 영업 정보·근처 장소·실내 판단
-    private final RouteClient routeClient;                 // TODO: ④ 이동 시간 (후보 비교는 isPrecise=false)
-    private final WeatherClient weatherClient;             // TODO: ④ status의 weather
-    private final AiService aiService;                     // TODO: ④ assist 분류, alternatives
-    private final NotificationService notificationService; // TODO: ④ 지연·출발 알림을 ①의 알림함에도 남길 때
+    private static final int MAX_MESSAGE_LENGTH = 300;
+    private static final int MIN_RADIUS_M = 100;
+    private static final int MAX_RADIUS_M = 3000;
+    private static final int RECOMMEND_COUNT = 3;
+    private static final int ON_ROUTE_COUNT = 5;          // 비슷한 가게 [다음 고정 일정 가는 길]: 5곳까지
+    private static final double TRUSTED_RATING = 4.9;     // 가는 길 모드: 평점 4.9 이상 + 리뷰 1000개 이상이면 "검증된 가게"로 보고 맨 앞에
+    private static final int TRUSTED_REVIEWS = 1000;
+    private static final String HHMM = "([01]\\d|2[0-3]):[0-5]\\d"; // 예약 시각 꼴 (예: 15:00)
+    private static final int CAFE_STAY_MIN = CafeStay.BASE_MIN; // 일정에 넣을 때 머무는 시간: 카페·디저트·베이커리 30분, 그 밖 60분 (API.md). 카페는 여유가 많으면 CafeStay가 늘림
+    private static final int OTHER_STAY_MIN = 60;
+    private static final double WALK_METERS_PER_MIN = 75; // 도착 예상: 걸어서 1분에 75m, 실제 길은 직선의 1.3배로 봄
+    private static final double ROAD_FACTOR = 1.3;
+    private static final String FOOD_WORDS = ".*(식당|맛집|음식|밥|한식|중식|일식|양식|고기|분식).*";
+    private static final String NOT_FOOD_WORDS = ".*(카페|디저트|베이커리|숙박|관광|문화|공원|쇼핑).*";
+    private static final String DRINK_WORDS = ".*(주점|이자카야|호프|맥주|와인|포차|칵테일).*";
+    // 비슷한 가게: 네이버 업종 이름이 달라도 같은 일식으로 봄 (스시도 "일식당" ↔ 스시이세이 "초밥,롤")
+    private static final Set<String> JAPANESE_TYPES = Set.of("일식", "일식당", "초밥", "롤", "스시", "오마카세");
+    private static final String JAPANESE_GROUP = "일식";
 
-    /** 지금 상황 다시 계산 */
-    // TODO: ④ 지금 상황. 공통 오류 → 오늘(day)·남은 일정 → 칸마다 eta·reach·영업 정보 → alert 하나(우선순위) → leave·fixed·hint·replan·area·next.
-    //       참고: 예전 LiveService.status/today/start/alert/rain.
-    //       주의: 날씨는 weatherClient.getForecast(서버가 위치로 직접), 실패하면 weather = null. 구글 검색 대체는 쓰지 않기
-    @Override
-    public StatusResponse getStatus(long memberId, long tripId, LocationRequest request) {
-        StatusResponse response = new StatusResponse();
-        response.setNow("14:20");
-        response.setCurrentStopId(102L);
-        response.setAlert(sampleAlert());
-        response.setLeave(sampleLeave());
-        response.setFixed(sampleFixed());
-        response.setReplan(false);
-        response.setArea(sampleArea(request));
-        response.getStops().add(statusStop(101L, "e70caff5-27cf-5c76-a1f3-201b7032d672", "경복궁", "관광지", 37.5796, 126.977, "10:00", 90, false, "done"));
-        response.getStops().add(statusStop(102L, null, "카페OO", "카페", 37.5745, 126.9849, "13:30", 55, false, "here"));
-        response.getStops().add(statusStop(103L, null, "세종문화회관", "문화시설", 37.5725, 126.9759, "19:00", 120, true, "fixed"));
-        response.setNext(sampleNext());
-        return response;
-    }
+    private final TripService tripService;
+    private final PlaceService placeService;
+    private final StatusService statusService;             // 질문 답할 때 오늘 상황 (RAG의 근거)
+    private final AlternativeService alternativeService;   // "일정 바꿔줘" → 대안, 일정에 넣기 → 대안 적용 재사용
+    private final LiveTripReader liveTripReader;           // 공통 오류 검사 + 진행 중인 여행
+    private final LiveStopFinder liveStopFinder;
+    private final AlternativeCalculator alternativeCalculator;
+    private final LiveChatClassifier liveChatClassifier;   // 말 분류 (규칙 → Gemini)
+    private final LiveChatAnswerer liveChatAnswerer;       // 질문 답 (템플릿 → Gemini RAG)
+    private final PlaceTagReader placeTagReader;           // 리뷰 태그 점수·이유 칩
+    private final PlaceAskService placeAskService;         // 추천 질문 → SQL로 바꿔 찾기 (Text-to-SQL)
 
-    /** 여행 중 채팅: 말 분류 */
-    // TODO: ④ 채팅. message 1~300자 → aiService.askJson(분류 프롬프트, 분류 DTO) → recommend면 ask-radius, change면 makeAlternatives(reason "request"), 그 밖은 text.
-    //       참고: 예전 LiveService.assist. 주의: Gemini 실패(ApiException)는 catch해서 낱말 규칙으로 (오류 내지 않기). 프롬프트에 좌표 넣지 않기.
-    //       확인 필요(④): 비 요청일 때도 대안 A·B·C를 계산할지 (API.md)
+    /**
+     * 여행 중 채팅: 말을 분류해서 종류에 맞게 답해요.
+     *   추천: 질문으로 바로 장소 찾기 (못 찾으면 반경 묻기)
+     *   일정 바꾸기: 대안 만들기
+     *   질문: 오늘 상황을 근거로 답
+     */
     @Override
     public AssistResponse assist(long memberId, long tripId, AssistRequest request) {
-        String message = request.getMessage() == null ? "" : request.getMessage();
+        String message = request.getMessage() == null ? "" : request.getMessage().trim();
+        if (message.isEmpty() || message.length() > MAX_MESSAGE_LENGTH) {
+            throw fail(400, "메시지를 1~300자로 입력해 주세요.");
+        }
+        liveTripReader.getOngoingTrip(memberId, tripId, request.getLat(), request.getLng());
         AssistResponse response = new AssistResponse();
-        if (message.contains("추천") || message.contains("카페") || message.contains("맛집")) {
-            response.setKind("ask-radius");
-            response.setCategory("카페");
-        } else if (message.contains("바꿔") || message.contains("늦")) {
+        // 이어지는 질문("이 중에 …"): 앞 결과 안에서 다시 찾음. 아니면 앞 결과는 안 씀
+        if (liveChatClassifier.isFollowUp(message, request.getPrevPlaceIds())) {
+            ChatIntent intent = liveChatClassifier.classifyFollowUp(message, request.getPrevMessage());
+            answerRecommend(response, memberId, tripId, request, message, intent, true);
+            return response;
+        }
+        ChatIntent intent = liveChatClassifier.classify(message);
+        if ("recommend".equals(intent.getKind())) {
+            answerRecommend(response, memberId, tripId, request, message, intent, false);
+        } else if ("change".equals(intent.getKind())) {
             response.setKind("alternatives");
-            response.setData(sampleAlternatives());
+            response.setData(alternativeService.makeAlternatives(memberId, tripId, toAlternativesRequest(request, message)));
         } else {
             response.setKind("text");
-            response.setText("다음 일정은 19:00 세종문화회관이에요. 지금 20분 여유가 있어요.");
+            response.setText(liveChatAnswerer.answer(message, statusService.getStatus(memberId, tripId, toLocation(request))));
         }
         return response;
     }
 
-    /** 반경 안 평점 상위 3곳 */
-    // TODO: ④ 추천. radius 없으면 400 "radius 값이 필요해요.", 100~3000 밖이면 400 → placeService.getNearbyPlaceList(PostGIS) →
-    //       평점 없는 곳·도착 때 닫힌 곳 빼고(closedSkipped) 보정 평점 순 3개 + 영업 정보. 참고: 예전 LiveService.recommend, PlaceService.recommend
+    /**
+     * 반경 안 추천 3곳.
+     *   1. PostGIS로 반경 안 장소 찾기 (평점 없는 곳은 뺌)
+     *   2. 점수(보정 평점 + 원하는 리뷰 태그) 높은 순으로 정렬
+     *   3. 도착할 때 닫힌 곳은 빼고 셈 (closedSkipped)
+     *   4. 영업 정보와 이유 칩 붙이기
+     * 놓친 가게(similarTo)가 있으면 업종이 겹치는 곳만, 가는 길 모드면 5곳 (정렬은 sortOnRoute)
+     */
     @Override
     public RecommendResponse recommend(long memberId, long tripId, RecommendRequest request) {
-        RecommendPlace place = new RecommendPlace();
-        place.setId("naver-2093701183");
-        place.setName("카페OO");
-        place.setCategory("카페,디저트");
-        place.setAddress("서울 종로구 인사동길 12");
-        place.setLat(37.5745);
-        place.setLng(126.9849);
-        place.setRating(4.7);
-        place.setReviewCount(320);
-        place.setNaverUrl("https://map.naver.com/p/entry/place/2093701183");
-        place.setDistance(180);
-        place.setOpen(true);
-        place.setCloseAt("22:00");
-        place.setMinutesLeft(455);
-        place.setClosingSoon(false);
-        RecommendResponse response = new RecommendResponse();
-        response.getPlaces().add(place);
-        response.setClosedSkipped(1);
+        if (request.getRadius() == null) {
+            throw fail(400, "radius 값이 필요해요.");
+        }
+        Trip trip = liveTripReader.getOngoingTrip(memberId, tripId, request.getLat(), request.getLng());
+        if (request.getRadius() < MIN_RADIUS_M || request.getRadius() > MAX_RADIUS_M) {
+            throw fail(400, "반경은 100m~3km예요.");
+        }
+        List<Place> candidates = findCandidates(request);
+        int stay = getStay(request.getCategory());
+        Place missed = null;
+        if (request.getSimilarTo() != null) {
+            // 놓친 예약과 비슷한 가게 (업종이 겹치는 곳만, 머무는 시간은 놓친 칸 그대로)
+            missed = placeService.getPlace(request.getSimilarTo()); // 없으면 404
+            if (Boolean.TRUE.equals(request.getOnRoute())) {
+                candidates = findSameTypePlaces(request, missed); // 가는 길 모드는 반경이 넓어서, 가까운 200곳만 보면 빠지는 가게가 생겨 업종 낱말로 다시 찾음
+            }
+            candidates = keepSimilarPlaces(candidates, missed, trip);
+            stay = getMissedStay(trip, missed, stay);
+        }
+        Map<String, PlaceTagCount> tagMap = placeTagReader.countTags(candidates);
+        List<String> wantedTags = request.getTags() == null ? new ArrayList<>() : request.getTags();
+        sortByScore(candidates, tagMap, wantedTags);
+        if (missed != null) {
+            moveSameBrandFirst(candidates, missed);
+        }
+        boolean isOnRoute = missed != null && Boolean.TRUE.equals(request.getOnRoute()) && request.getToLat() != null && request.getToLng() != null;
+        if (!isOnRoute) {
+            return pickOpenPlaces(candidates, tagMap, wantedTags, stay, RECOMMEND_COUNT);
+        }
+        Map<String, Integer> detours = getDetours(candidates, missed, request.getToLat(), request.getToLng());
+        sortOnRoute(candidates, detours);
+        RecommendResponse response = pickOpenPlaces(candidates, tagMap, wantedTags, stay, ON_ROUTE_COUNT);
+        for (RecommendPlace place : response.getPlaces()) {
+            place.setDetour(detours.get(place.getId()));
+        }
         return response;
     }
 
-    /** 추천 장소를 다음 일정으로 */
-    // TODO: ④ 일정에 넣기. placeService.getPlace(없으면 404) → 새 칸(카페 40분, 아니면 60분) tripService.createStop →
-    //       남은 칸 시각 다시 계산해 tripService.updateStop, 고정 일정에 늦으면 앞 칸 머무는 시간을 최대 절반까지. 참고: 예전 LiveService.insert.
-    //       주의: 다른 번호(②)의 쓰기 메서드를 여러 번 부르니 @Transactional 유지
+    /**
+     * 추천 장소를 일정에 넣어요. 새 칸을 넣은 "대안"을 계산해서 대안 적용(applyAlternative)으로 저장해요.
+     * 넣는 자리:
+     *   기본: 바로 다음(맨 앞)
+     *   replaceStopId가 있으면: 그 칸 자리에 넣고 그 칸은 skipped (놓친 예약 바꾸기)
+     *   afterStopId가 있으면: 그 칸 다음 (사용자가 자리를 고름)
+     * 고정 일정에 늦으면 그 바로 앞 칸 머무는 시간을 최대 절반까지 줄여요 (API.md)
+     */
     @Override
     @Transactional
     public InsertResponse addRecommendedPlace(long memberId, long tripId, InsertRequest request) {
+        Trip trip = liveTripReader.getOngoingTrip(memberId, tripId, request.getLat(), request.getLng());
+        Place place = placeService.getPlace(request.getPlaceId()); // 없으면 404 "장소를 찾을 수 없어요."
+        List<Stop> todayStops = liveStopFinder.getTodayStops(trip);
+        Stop current = liveStopFinder.findCurrentStop(todayStops, request.getLat(), request.getLng());
+        if (isPlanned(todayStops, current, place.getId())) {
+            throw fail(400, "이미 일정에 있는 곳이에요."); // 같은 곳을 두 번 넣지 않게
+        }
+
+        if (request.getReplaceStopId() != null) {
+            findRemainingStop(todayStops, current, request.getReplaceStopId(), "바꿀 일정을 찾을 수 없어요."); // 남은 칸이 아니면 400
+        }
+        Stop after = null;
+        if (request.getAfterStopId() != null) {
+            after = findRemainingStop(todayStops, current, request.getAfterStopId(), "넣을 자리를 찾을 수 없어요."); // 남은 칸이 아니면 400
+        }
+        Stop newStop = toNewStop(place, liveStopFinder.getToday(trip));
+        setReservedTime(newStop, request.getReservedTime()); // 예약했으면 고정 일정으로
+        List<Stop> plan = makeInsertPlan(todayStops, current, newStop, request.getReplaceStopId(), request.getAfterStopId());
+        plan = alternativeCalculator.copyStops(plan); // 원본을 고치지 않게 복사본으로 계산
+        Alternative result = alternativeCalculator.calculate(trip, current, plan, request.getLat(), request.getLng());
+        if (CafeStay.fitNewCafe(plan, liveStopFinder.findFixedStop(plan, null), result.getSlackMin())) { // 카페는 다음 예약 5분 전 도착에 맞춰 머묾 (AI 카드와 같은 계산)
+            result = alternativeCalculator.calculate(trip, current, plan, request.getLat(), request.getLng());
+        }
+        String shortened = shortenBeforeFixed(plan, result);
+        if (shortened != null) {
+            result = alternativeCalculator.calculate(trip, current, plan, request.getLat(), request.getLng());
+        }
+        alternativeService.applyAlternative(memberId, tripId, toApplyRequest(result, request.getLat(), request.getLng(), "insert"));
+
         InsertResponse response = new InsertResponse();
         response.setTrip(tripService.getTrip(memberId, tripId));
-        response.setMessage("카페OO을(를) 다음 일정으로 넣었어요. 세종문화회관에는 12분 여유가 있어요.");
+        response.setMessage(getInsertMessage(place, after, plan, result, shortened));
         return response;
     }
 
-    /** 대안 A·B·C */
-    // TODO: ④ 대안. 남은 일정 없으면 400 "오늘 남은 일정이 없어요." → 규칙 대안(A 시간 단축 / B 한 곳 빼기 / C 장소 변경) →
-    //       aiService.isReady()면 askJsonWithWeather로 Gemini 대안, 실패하면 규칙만. 3개 채우고 key A·B·C, recommended 하나.
-    //       참고: 예전 LiveService.alternatives/fit/chain/shape/substitute/recommendBest.
-    //       주의: 예전 프롬프트의 "위치 (위도, 경도)"는 빼기. 날씨 도구는 인자 없음. 예전 askWithSearch(구글 검색 대체)는 쓰지 않기.
-    //             근처 후보는 placeService.getNearbyPlaceList(PostGIS)로
+    /** 못 가게 된 일정 하나를 빼고, 남은 일정을 앞으로 당겨 다시 계산 (놓친 예약) */
     @Override
-    public AlternativesResponse makeAlternatives(long memberId, long tripId, AlternativesRequest request) {
-        return sampleAlternatives();
-    }
+    @Transactional // 칸 빼기(skipped) + 남은 칸 시각 다시 저장. 하나라도 실패하면 전부 되돌림
+    public InsertResponse skipStop(long memberId, long tripId, SkipRequest request) {
+        Trip trip = liveTripReader.getOngoingTrip(memberId, tripId, request.getLat(), request.getLng());
+        List<Stop> todayStops = liveStopFinder.getTodayStops(trip);
+        Stop current = liveStopFinder.findCurrentStop(todayStops, request.getLat(), request.getLng());
+        Stop skipped = findRemainingStop(todayStops, current, request.getStopId(), "바꿀 일정을 찾을 수 없어요."); // 없으면 400
 
-    /** 고른 대안을 일정에 반영 */
-    // TODO: ④ 대안 적용. stops 없으면 400 "적용할 대안이 없어요." → id가 남은 칸이면 eta·stay로 updateStop(고정 일정 시각은 그대로),
-    //       id가 없으면 createStop, 대안에 없는 남은 칸은 skipStops → 오늘 칸 tag(done/kept/changed/added). 참고: 예전 LiveService.apply/nextAlert.
-    //       주의: ②의 쓰기 메서드를 여러 번 부르니 @Transactional 유지
-    @Override
-    @Transactional
-    public ApplyResponse applyAlternative(long memberId, long tripId, ApplyRequest request) {
-        ApplyResponse response = new ApplyResponse();
-        response.setKey(request.getKey() == null ? "A" : request.getKey());
-        response.setMessage("세종문화회관에 늦지 않게 일정을 바꿨어요!");
-        response.setNextAlert("청계천에서 출발할 시각(15:07) 10분 전부터 1분마다 알려드릴게요. 늦게 도착하면 도착한 시각 기준으로 다시 맞춰요.");
-        response.getStops().add(appliedStop(102L, "13:30", "카페OO", "카페", 55, "done", null));
-        response.getStops().add(appliedStop(103L, "14:37", "청계천", "관광지", 30, "changed", "60분 → 30분"));
-        response.getStops().add(appliedStop(105L, "19:00", "세종문화회관", "문화시설", 120, "kept", null));
+        List<Stop> plan = new ArrayList<>();
+        for (Stop stop : todayStops) {
+            if (liveStopFinder.isRemaining(stop, current) && stop != skipped) {
+                plan.add(stop);
+            }
+        }
+        if (plan.isEmpty()) {
+            tripService.skipStops(memberId, tripId, List.of(skipped.getId())); // 뒤에 남은 칸이 없으면 빼기만
+        } else {
+            // plan에 없는 칸(뺀 칸)은 applyAlternative가 skipped로 바꿈
+            plan = alternativeCalculator.copyStops(plan);
+            Alternative result = alternativeCalculator.calculate(trip, current, plan, request.getLat(), request.getLng());
+            alternativeService.applyAlternative(memberId, tripId, toApplyRequest(result, request.getLat(), request.getLng(), "skip"));
+        }
+        InsertResponse response = new InsertResponse();
+        response.setTrip(tripService.getTrip(memberId, tripId));
+        response.setMessage(skipped.getName() + "을(를) 빼고 남은 일정을 다시 계산했어요.");
         return response;
     }
 
-    // ---------------------------------------------------------------- 가짜 값 (진짜 로직을 만들면 지우기)
-    private static LiveAlert sampleAlert() {
-        LiveAlert alert = new LiveAlert();
-        alert.setKey("leave-102-5");
-        alert.setLevel("warn");
-        alert.setTitle("5분 뒤 출발해야 해요");
-        alert.setText("카페OO 출발 14:25 → 청계천");
-        alert.setRepeat(true);
-        return alert;
+    // ---------------------------------------------------------------- 채팅 도우미
+
+    /**
+     * 추천 질문: Text-to-SQL(AI가 말을 SQL로 바꿈)로 바로 찾아 kind "places"로 답해요.
+     * AI로 못 찾으면 반경을 묻는 "ask-radius". isFollowUp이면 앞 결과 안에서만 찾아요
+     */
+    private void answerRecommend(AssistResponse response, long memberId, long tripId, AssistRequest request,
+                                 String message, ChatIntent intent, boolean isFollowUp) {
+        String prevMessage = isFollowUp ? request.getPrevMessage() : null;
+        List<String> prevPlaceIds = isFollowUp ? request.getPrevPlaceIds() : null;
+        PlaceAskResult found = placeAskService.findPlaces(memberId, tripId, message, prevMessage, prevPlaceIds,
+                request.getLat(), request.getLng());
+        if (found.isFallback()) {
+            response.setKind("ask-radius");
+            response.setCategory(intent.getCategory());
+            response.setTags(intent.getTags());
+            return;
+        }
+        response.setKind("places");
+        response.setFound(found);
     }
 
-    private static LeaveInfo sampleLeave() {
-        LeaveInfo leave = new LeaveInfo();
-        leave.setStopId(102L);
-        leave.setName("카페OO");
-        leave.setLeaveAt("14:25");
-        leave.setMinutesLeft(5);
-        leave.setTo("청계천");
-        leave.setAtStop(true);
-        return leave;
+    private AlternativesRequest toAlternativesRequest(AssistRequest request, String message) {
+        AlternativesRequest alternativesRequest = new AlternativesRequest();
+        alternativesRequest.setLat(request.getLat());
+        alternativesRequest.setLng(request.getLng());
+        alternativesRequest.setReason("request");
+        alternativesRequest.setRequest(message);
+        return alternativesRequest;
     }
 
-    private static FixedStatus sampleFixed() {
-        FixedStatus fixed = new FixedStatus();
-        fixed.setId(103L);
-        fixed.setName("세종문화회관");
-        fixed.setTime("19:00");
-        fixed.setEta("18:40");
-        fixed.setSlackMin(20);
-        fixed.setLat(37.5725);
-        fixed.setLng(126.9759);
-        return fixed;
+    private LocationRequest toLocation(AssistRequest request) {
+        LocationRequest location = new LocationRequest();
+        location.setLat(request.getLat());
+        location.setLng(request.getLng());
+        return location;
     }
 
-    private static AreaInfo sampleArea(LocationRequest request) {
-        AreaInfo area = new AreaInfo();
-        area.setSlackMin(20);
-        area.setBasis("세종문화회관");
-        area.setBasisTime("19:00");
-        area.setLat(request.getLat());
-        area.setLng(request.getLng());
-        return area;
+    // ---------------------------------------------------------------- 추천 도우미
+
+    /** 반경 안 후보 (평점 있는 곳만). 식당·술집은 분류 말이 여러 가지라 SQL은 전체로 찾고 여기서 거름 */
+    private List<Place> findCandidates(RecommendRequest request) {
+        String category = request.getCategory() == null ? "" : request.getCategory().trim();
+        boolean isFood = category.matches(FOOD_WORDS);
+        boolean isDrink = category.contains("술");
+        String sqlCategory = isFood || isDrink || category.isEmpty() ? null : category;
+        List<Place> candidates = new ArrayList<>();
+        for (Place place : placeService.getNearbyPlaceList(request.getLat(), request.getLng(), request.getRadius(), sqlCategory)) {
+            if (place.getRating() == null) {
+                continue;
+            }
+            String placeCategory = place.getCategory() == null ? "" : place.getCategory();
+            if (isFood && placeCategory.matches(NOT_FOOD_WORDS)) {
+                continue;
+            }
+            if (isDrink && !placeCategory.matches(DRINK_WORDS)) {
+                continue;
+            }
+            candidates.add(place);
+        }
+        return candidates;
     }
 
-    private static NextRoute sampleNext() {
-        NextRoute next = new NextRoute();
-        next.setId(103L);
-        next.setMinutes(12);
-        next.getCoords().add(new double[] {37.5745, 126.9849});
-        next.getCoords().add(new double[] {37.5725, 126.9759});
-        next.setSource("estimate");
-        return next;
+    /** 점수 높은 순 정렬 (sort에 넘기는 규칙: 두 장소의 점수를 거꾸로 비교해서 큰 게 앞) */
+    private void sortByScore(List<Place> places, Map<String, PlaceTagCount> tagMap, List<String> wantedTags) {
+        Map<String, Double> scoreMap = new HashMap<>();
+        for (Place place : places) {
+            scoreMap.put(place.getId(), placeTagReader.getScore(place, tagMap.get(place.getId()), wantedTags));
+        }
+        places.sort((first, second) -> Double.compare(scoreMap.get(second.getId()), scoreMap.get(first.getId())));
     }
 
-    private static StatusStop statusStop(long id, String placeId, String name, String category, double lat, double lng,
-                                         String time, int stay, boolean isFixed, String reach) {
-        StatusStop stop = new StatusStop();
-        stop.setId(id);
-        stop.setPlaceId(placeId);
-        stop.setName(name);
-        stop.setCategory(category);
-        stop.setLat(lat);
-        stop.setLng(lng);
-        stop.setTime(time);
-        stop.setStay(stay);
-        stop.setFixed(isFixed);
-        stop.setEta(time);
-        stop.setReach(reach);
-        stop.setClosingSoon(false);
-        return stop;
+    /** 놓친 가게와 같은 업종 낱말로 반경 안을 찾기 (가는 길 모드). 평점 없는 곳은 빼고 같은 곳은 한 번만 */
+    private List<Place> findSameTypePlaces(RecommendRequest request, Place missed) {
+        Set<String> words = new HashSet<>();
+        for (String word : (missed.getCategory() == null ? "" : missed.getCategory()).split(",")) {
+            if (!word.isBlank()) {
+                words.add(word.trim());
+            }
+        }
+        for (String word : new ArrayList<>(words)) {
+            if (JAPANESE_TYPES.contains(word)) {
+                words.addAll(JAPANESE_TYPES); // 일식당·초밥 등은 한 무리로 봐요 (splitTypes와 같음)
+            }
+        }
+        Map<String, Place> found = new HashMap<>();
+        for (String word : words) {
+            for (Place place : placeService.getNearbyPlaceList(request.getLat(), request.getLng(), request.getRadius(), word)) {
+                if (place.getRating() != null) {
+                    found.put(place.getId(), place);
+                }
+            }
+        }
+        return new ArrayList<>(found.values());
     }
 
-    private static AlternativesResponse sampleAlternatives() {
-        Alternative alternative = new Alternative();
-        alternative.setKey("A");
-        alternative.setShortName("시간 단축");
-        alternative.setTitle("머무는 시간 줄이기");
-        alternative.setReason("가는 곳은 그대로, 머무는 시간만 줄여요.");
-        alternative.setRecommended(true);
-        alternative.setFinalArrive("18:55");
-        alternative.setSlackMin(5);
-        alternative.setChanges(1);
-        alternative.getCoords().add(new double[] {37.5745, 126.9849});
-        alternative.getCoords().add(new double[] {37.5725, 126.9759});
-        alternative.getStops().add(altStop(103L, "청계천", "관광지", 37.569, 126.978, 30, false, "14:37", 12, "60분 → 30분"));
-        alternative.getStops().add(altStop(105L, "세종문화회관", "문화시설", 37.5725, 126.9759, 120, true, "19:00", 15, null));
-        AlternativesResponse response = new AlternativesResponse();
-        response.setTitle("세종문화회관에 늦지 않는 대안");
-        response.setSubtitle("지금 위치·시각에서 다시 계산했어요");
-        response.setSource("rule");
-        response.getAlternatives().add(alternative);
+    /**
+     * 가게마다 더 도는 거리(m, 직선) = (놓친 가게 → 이 가게 → 다음 고정 일정) − (놓친 가게 → 다음 고정 일정).
+     * 이미 손에 있는 점끼리라 SQL 대신 Geo로 계산해요
+     */
+    private Map<String, Integer> getDetours(List<Place> places, Place missed, double toLat, double toLng) {
+        double direct = Geo.distanceMeters(missed.getLat(), missed.getLng(), toLat, toLng);
+        Map<String, Integer> detours = new HashMap<>();
+        for (Place place : places) {
+            double via = Geo.distanceMeters(missed.getLat(), missed.getLng(), place.getLat(), place.getLng())
+                    + Geo.distanceMeters(place.getLat(), place.getLng(), toLat, toLng);
+            detours.put(place.getId(), (int) Math.round(via - direct));
+        }
+        return detours;
+    }
+
+    /**
+     * 가는 길 모드 정렬.
+     *   1. 검증된 가게(평점 4.9 이상 + 리뷰 1000개 이상)를 맨 앞에, 덜 돌아가는 순으로
+     *   2. 나머지는 평점 × log(리뷰 수) 큰 순. 평점이 같으면 리뷰 많은 곳이 앞이고, 리뷰 몇 개뿐인 5점은 뒤로 가요
+     */
+    static void sortOnRoute(List<Place> places, Map<String, Integer> detours) {
+        places.sort((first, second) -> {
+            boolean isFirstTrusted = isTrusted(first);
+            if (isFirstTrusted != isTrusted(second)) {
+                return isFirstTrusted ? -1 : 1;
+            }
+            if (isFirstTrusted) {
+                return Integer.compare(detours.get(first.getId()), detours.get(second.getId()));
+            }
+            return Double.compare(popularScore(second), popularScore(first));
+        });
+    }
+
+    private static boolean isTrusted(Place place) {
+        return place.getRating() != null && place.getRating() >= TRUSTED_RATING
+                && place.getReviewCount() != null && place.getReviewCount() >= TRUSTED_REVIEWS;
+    }
+
+    // log(리뷰 수): 리뷰가 10개 → 100개 → 1000개로 늘 때 점수가 같은 만큼씩 올라요 (리뷰 많은 곳이 너무 앞서지 않게)
+    private static double popularScore(Place place) {
+        double rating = place.getRating() == null ? 0 : place.getRating();
+        int reviews = place.getReviewCount() == null ? 0 : place.getReviewCount();
+        return rating * Math.log(reviews + 1);
+    }
+
+    /** 앞에서부터 보면서 도착할 때 열려 있는 곳 count개. 닫힌 곳은 세서 closedSkipped */
+    private RecommendResponse pickOpenPlaces(List<Place> places, Map<String, PlaceTagCount> tagMap, List<String> wantedTags, int stay, int count) {
+        RecommendResponse response = new RecommendResponse();
+        LocalDate today = Geo.now().toLocalDate();
+        int closedSkipped = 0;
+        for (Place place : places) {
+            int walkMinutes = (int) Math.ceil(place.getDistance() * ROAD_FACTOR / WALK_METERS_PER_MIN);
+            OpenInfo open = placeService.getOpenInfo(place, today, Geo.nowMinutes() + walkMinutes, stay);
+            if (Boolean.FALSE.equals(open.getOpen())) {
+                closedSkipped++;
+                continue;
+            }
+            response.getPlaces().add(toRecommendPlace(place, open, placeTagReader.getReasons(tagMap.get(place.getId()), wantedTags)));
+            if (response.getPlaces().size() == count) {
+                break;
+            }
+        }
+        response.setClosedSkipped(closedSkipped);
         return response;
     }
 
-    private static AltStop altStop(long id, String name, String category, double lat, double lng, int stay, boolean isFixed,
-                                   String eta, int moveMin, String change) {
-        AltStop stop = new AltStop();
-        stop.setId(id);
-        stop.setName(name);
-        stop.setCategory(category);
-        stop.setLat(lat);
-        stop.setLng(lng);
-        stop.setStay(stay);
-        stop.setFixed(isFixed);
-        stop.setEta(eta);
-        stop.setMoveMin(moveMin);
-        stop.setChange(change);
-        stop.setClosingSoon(false);
+    /** 장소 카드 + 영업 정보 + 이유 칩 */
+    private RecommendPlace toRecommendPlace(Place place, OpenInfo open, List<String> reasons) {
+        RecommendPlace recommend = new RecommendPlace();
+        recommend.setId(place.getId());
+        recommend.setName(place.getName());
+        recommend.setCategory(place.getCategory());
+        recommend.setAddress(place.getAddress());
+        recommend.setLat(place.getLat());
+        recommend.setLng(place.getLng());
+        recommend.setRating(place.getRating());
+        recommend.setReviewCount(place.getReviewCount());
+        recommend.setNaverUrl(placeService.getPlaceCard(place, null, null).getNaverUrl());
+        recommend.setDistance((int) Math.round(place.getDistance()));
+        recommend.setOpen(open.getOpen());
+        recommend.setCloseAt(open.getCloseAt());
+        recommend.setMinutesLeft(open.getMinutesLeft());
+        recommend.setClosingSoon(Boolean.TRUE.equals(open.getClosingSoon()));
+        recommend.setReasons(reasons);
+        return recommend;
+    }
+
+    /** 머무는 시간: 카페·디저트·베이커리 30분, 그 밖 60분. 카페는 넣을 때 CafeStay.fitNewCafe가 다음 예약에 맞춰 바꿈 */
+    private int getStay(String category) {
+        return CafeStay.isCafe(category) ? CAFE_STAY_MIN : OTHER_STAY_MIN;
+    }
+
+    // ---------------------------------------------------------------- 일정에 넣기 도우미
+
+    /** 추천 장소로 만든 새 칸 (id 없음 → 대안 적용이 createStop으로 저장) */
+    private Stop toNewStop(Place place, int today) {
+        Stop stop = new Stop();
+        stop.setDay(today);
+        stop.setPlaceId(place.getId());
+        stop.setName(place.getName());
+        stop.setCategory(place.getCategory());
+        stop.setAddress(place.getAddress());
+        stop.setLat(place.getLat());
+        stop.setLng(place.getLng());
+        stop.setStay(getStay(place.getCategory()));
+        stop.setFixed(false);
+        stop.setState("todo");
         return stop;
     }
 
-    private static AppliedStop appliedStop(long id, String time, String name, String category, int stay, String tag, String note) {
-        AppliedStop stop = new AppliedStop();
-        stop.setId(id);
-        stop.setTime(time);
-        stop.setName(name);
-        stop.setCategory(category);
-        stop.setStay(stay);
-        stop.setTag(tag);
-        stop.setNote(note);
-        return stop;
+    /**
+     * 예약 시각을 받았으면 새 칸을 그 시각의 고정 일정으로 만들어요. 형식이 틀리면 400.
+     * 예: 놓친 예약 대신 전화로 15:00에 잡은 가게
+     */
+    static void setReservedTime(Stop newStop, String reservedTime) {
+        if (reservedTime == null || reservedTime.isBlank()) {
+            return; // 예약 안 함: 지금처럼 고정 아닌 칸
+        }
+        if (!reservedTime.matches(HHMM)) {
+            throw fail(400, "예약 시각은 15:00처럼 보내 주세요.");
+        }
+        newStop.setFixed(true);
+        newStop.setTime(reservedTime);
+    }
+
+    /** 고정 일정에 늦으면 그 바로 앞 칸(고정 아님)의 머묾을 최대 절반까지 줄임. 줄였으면 그 칸 이름, 아니면 null */
+    private String shortenBeforeFixed(List<Stop> plan, Alternative result) {
+        Stop fixedStop = liveStopFinder.findFixedStop(plan, null);
+        if (fixedStop == null || result.getSlackMin() >= 0) {
+            return null;
+        }
+        int fixedIndex = plan.indexOf(fixedStop);
+        if (fixedIndex < 1 || Boolean.TRUE.equals(plan.get(fixedIndex - 1).getFixed())) {
+            return null;
+        }
+        Stop before = plan.get(fixedIndex - 1);
+        int stay = liveStopFinder.getStay(before);
+        int cut = Math.min(-result.getSlackMin(), stay / 2);
+        if (cut <= 0) {
+            return null;
+        }
+        before.setStay(stay - cut);
+        return before.getName();
+    }
+
+    private ApplyRequest toApplyRequest(Alternative result, Double lat, Double lng, String key) {
+        ApplyRequest apply = new ApplyRequest();
+        apply.setKey(key);
+        apply.setStops(result.getStops());
+        apply.setLat(lat);
+        apply.setLng(lng);
+        return apply;
+    }
+
+    // ---------------------------------------------------------------- 놓친 예약 도우미
+
+    /**
+     * 넣을 일정: replaceStopId가 있으면 그 칸 자리에 (그 칸은 빠져서 skipped가 됨),
+     * afterStopId가 있으면 그 칸 바로 뒤에, 둘 다 없으면 맨 앞에
+     */
+    private List<Stop> makeInsertPlan(List<Stop> todayStops, Stop current, Stop newStop, Long replaceStopId, Long afterStopId) {
+        List<Stop> plan = new ArrayList<>();
+        if (replaceStopId == null && afterStopId == null) {
+            plan.add(newStop);
+        }
+        for (Stop stop : todayStops) {
+            if (!liveStopFinder.isRemaining(stop, current)) {
+                continue;
+            }
+            plan.add(stop.getId().equals(replaceStopId) ? newStop : stop);
+            if (stop.getId().equals(afterStopId)) {
+                plan.add(newStop);
+            }
+        }
+        return plan;
+    }
+
+    /** 이 장소가 지금 있는 칸이거나 남은 칸에 이미 있는지 (다녀온 곳은 다시 넣어도 됨) */
+    private boolean isPlanned(List<Stop> todayStops, Stop current, String placeId) {
+        for (Stop stop : todayStops) {
+            boolean isAhead = stop == current || liveStopFinder.isRemaining(stop, current);
+            if (isAhead && placeId.equals(stop.getPlaceId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 남은 칸 중 id가 같은 칸. 없으면 400 (message) */
+    private Stop findRemainingStop(List<Stop> todayStops, Stop current, Long stopId, String message) {
+        for (Stop stop : todayStops) {
+            if (liveStopFinder.isRemaining(stop, current) && stop.getId().equals(stopId)) {
+                return stop;
+            }
+        }
+        throw fail(400, message);
+    }
+
+    /** 놓친 가게와 업종 낱말이 하나라도 겹치는 곳만. 이미 일정에 있는 곳(놓친 가게 포함)은 뺌 */
+    private List<Place> keepSimilarPlaces(List<Place> candidates, Place missed, Trip trip) {
+        Set<String> missedTypes = splitTypes(missed.getCategory());
+        Set<String> inTripIds = new HashSet<>();
+        for (Stop stop : trip.getStops()) {
+            if (stop.getPlaceId() != null) {
+                inTripIds.add(stop.getPlaceId());
+            }
+        }
+        List<Place> similar = new ArrayList<>();
+        for (Place place : candidates) {
+            if (!inTripIds.contains(place.getId()) && hasCommonType(missedTypes, place.getCategory())) {
+                similar.add(place);
+            }
+        }
+        return similar;
+    }
+
+    /** biz_type("일식,초밥")을 낱말 묶음으로. 같은 종류의 다른 이름은 한 이름으로 (일식당·초밥·롤 → 일식) */
+    private Set<String> splitTypes(String bizType) {
+        Set<String> types = new HashSet<>();
+        if (bizType == null) {
+            return types;
+        }
+        for (String word : bizType.split(",")) {
+            if (word.isBlank()) {
+                continue;
+            }
+            String type = word.trim();
+            types.add(JAPANESE_TYPES.contains(type) ? JAPANESE_GROUP : type);
+        }
+        return types;
+    }
+
+    /** 낱말 묶음과 이 업종이 하나라도 겹치는지 */
+    private boolean hasCommonType(Set<String> types, String bizType) {
+        for (String word : splitTypes(bizType)) {
+            if (types.contains(word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 같은 브랜드 다른 지점을 맨 앞으로 ("스시하루 강남점" → "스시하루"). 나머지 순서는 그대로 */
+    private void moveSameBrandFirst(List<Place> places, Place missed) {
+        String brand = brandOf(missed.getName());
+        if (brand == null) {
+            return;
+        }
+        List<Place> sameBrand = new ArrayList<>();
+        List<Place> others = new ArrayList<>();
+        for (Place place : places) {
+            if (brand.equals(brandOf(place.getName()))) {
+                sameBrand.add(place);
+            } else {
+                others.add(place);
+            }
+        }
+        places.clear();
+        places.addAll(sameBrand);
+        places.addAll(others);
+    }
+
+    /** 이름 끝 "○○점"을 뗀 브랜드 이름. 띄어쓰기가 없거나 "점"으로 안 끝나면 null (브랜드로 안 봄) */
+    private String brandOf(String name) {
+        int space = name == null ? -1 : name.lastIndexOf(' ');
+        if (space < 0 || !name.endsWith("점")) {
+            return null;
+        }
+        return name.substring(0, space);
+    }
+
+    /** 놓친 칸에서 머물려던 시간 (일정에서 못 찾으면 기본값) */
+    private int getMissedStay(Trip trip, Place missed, int defaultStay) {
+        for (Stop stop : trip.getStops()) {
+            if (missed.getId().equals(stop.getPlaceId()) && stop.getStay() != null) {
+                return stop.getStay();
+            }
+        }
+        return defaultStay;
+    }
+
+    /** "카페OO을(를) 다음 일정으로 넣었어요. (청계천 시간을 줄여) 세종문화회관에는 12분 여유가 있어요." */
+    private String getInsertMessage(Place place, Stop after, List<Stop> plan, Alternative result, String shortened) {
+        String where = after == null ? "다음 일정으로" : after.getName() + " 다음에";
+        String message = place.getName() + "을(를) " + where + " 넣었어요. ";
+        if (shortened != null) {
+            message += shortened + " 시간을 줄여 ";
+        }
+        Stop fixedStop = liveStopFinder.findFixedStop(plan, null);
+        if (fixedStop == null) {
+            return message + "이후 일정 시각을 다시 계산했어요.";
+        }
+        if (result.getSlackMin() >= 0) {
+            return message + fixedStop.getName() + "에는 " + Geo.toDuration(result.getSlackMin()) + " 여유가 있어요.";
+        }
+        return message + "그래도 " + fixedStop.getName() + "에 " + Geo.toDuration(-result.getSlackMin()) + " 늦어요. '대안 보기'를 확인하세요.";
     }
 }

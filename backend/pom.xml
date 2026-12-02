@@ -87,6 +87,12 @@
 			<artifactId>spring-boot-starter-security</artifactId>
 		</dependency>
 
+		<!-- 메일 보내기 (① 회원가입·계정 찾기 인증번호, Gmail SMTP) -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-mail</artifactId>
+		</dependency>
+
 		<!-- Gemini 호출 (Spring AI) -->
 		<dependency>
 			<groupId>org.springframework.ai</groupId>
@@ -98,6 +104,18 @@
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
 			<version>3.2.0</version>
+		</dependency>
+		<dependency>
+		    <groupId>com.github.jsqlparser</groupId>
+		    <artifactId>jsqlparser</artifactId>
+		    <version>5.3</version>
+		</dependency>
+
+		<!-- 사진·영상 파일 안의 찍은 시각(EXIF) 읽기 (⑤ 앨범) -->
+		<dependency>
+			<groupId>com.drewnoakes</groupId>
+			<artifactId>metadata-extractor</artifactId>
+			<version>2.19.0</version>
 		</dependency>
 
 	</dependencies>

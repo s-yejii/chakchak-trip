@@ -3,7 +3,55 @@
 <!-- ④ GPS 기록 (trip_track). TrackMapper.java에 메서드를 추가하면 같은 id로 여기에 SQL을 써요 -->
 <mapper namespace="com.tripbiseo.live.mapper.TrackMapper">
 
-  <!-- TODO: ④ insertTrack, selectLastTrack, selectTrackList, deleteTrackList
-       참고: git show backend-v0:backend/src/main/resources/mapper/TripMapper.xml (GPS 부분) -->
+  <!-- GPS 한 점 저장. recorded_at = 서버 Geo.now()
+       (일반 계정은 진짜 시각, 시연 계정은 시연 시계라서 회고 다시 보기도 시연 날짜·시각으로 나와요) -->
+  <insert id="insertTrack">
+    INSERT INTO trip_track (trip_id, lat, lng, accuracy, recorded_at)
+    VALUES (#{tripId}, #{lat}, #{lng}, #{accuracy}, #{recordedAt})
+  </insert>
+
+  <!-- 최근 GPS 점, 새 것부터. 같은 시각이면 나중에 들어온 것(track_id 큰 것)이 먼저.
+       오차 큰 점, 오래된 점(GPS가 끊겼다 다시 오면 예전 위치가 섞임)은 뺌 -->
+  <select id="selectRecentTrackList" resultType="com.tripbiseo.live.dto.TrackPoint">
+    SELECT lat, lng
+    FROM trip_track
+    WHERE trip_id = #{tripId}
+      AND (accuracy IS NULL OR accuracy &lt;= #{maxAccuracy})
+      AND recorded_at &gt;= #{now} - #{seconds} * INTERVAL '1 second'
+      AND recorded_at &lt;= #{now}  <!-- 시연 시계를 뒤로 돌렸을 때 예전 "미래" 점이 섞이지 않게 -->
+    ORDER BY recorded_at DESC, track_id DESC
+    LIMIT #{count}
+  </select>
+
+  <!-- 이 점에서 경계가 있는 칸까지 거리(m). 경계 안이면 0 (ST_Distance, PostGIS).
+       칸과 경계는 place_id가 같거나 이름이 같을 때만 이음 (띄어쓰기 무시).
+       좌표로만 이으면 안 됨: 여의도샛강생태공원도 여의도한강공원 경계 안에 있음 -->
+  <select id="selectAreaMetersList" resultType="com.tripbiseo.live.dto.StopAreaMeters">
+    SELECT s.stop_id AS stopId,
+           ST_Distance(a.boundary, ST_SetSRID(ST_MakePoint(#{lng}, #{lat}), 4326)::geography) AS meters
+    FROM trip_stop s
+    JOIN place_area a ON a.place_id = s.place_id
+                      OR REPLACE(a.name, ' ', '') = REPLACE(s.name, ' ', '')
+    WHERE s.trip_id = #{tripId}
+  </select>
+
+  <!-- 여행의 GPS 점 전부, 시간순.
+       day = 기록 날짜 − 여행 시작 날짜 + 1 (시작일이면 1일째), time = HH:mm -->
+  <select id="selectTrackList" resultType="com.tripbiseo.live.dto.TrackPoint">
+    SELECT k.lat,
+           k.lng,
+           (k.recorded_at::date - t.start_date + 1) AS day,
+           to_char(k.recorded_at, 'HH24:MI') AS time
+    FROM trip_track k
+    JOIN trip t ON t.trip_id = k.trip_id
+    WHERE k.trip_id = #{tripId}
+    ORDER BY k.recorded_at, k.track_id
+  </select>
+
+  <!-- 이 회원의 여행에 달린 GPS만 지움 (trip_track에는 member_id가 없어서 trip으로 확인) -->
+  <delete id="deleteTrackList">
+    DELETE FROM trip_track
+    WHERE trip_id IN (SELECT trip_id FROM trip WHERE member_id = #{memberId})
+  </delete>
 
 </mapper>
