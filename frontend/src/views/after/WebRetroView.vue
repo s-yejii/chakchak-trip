@@ -610,6 +610,20 @@ function photosOfPlace(place) {
   return list
 }
 
+// '장소' 블럭의 이동 중 사진 (12/2): 이 장소를 떠난 뒤 ~ 다음 장소에 닿기 전에 찍은 사진. 없으면 빈 목록 (그러면 '이동 중' 줄을 안 그림)
+//   예) 종로3가역을 11:33에 떠나 남도분식에 11:38에 닿음 → 11:35 사진이 뽑힘. 장소 사진(photosOfPlace)과 겹치지 않게 등호 없이 비교
+function movingPhotosAfter(index) {
+  const places = shownPlaces.value
+  const leave = places[index].to // 이 장소를 떠난 시각
+  let arrive = Infinity // 마지막 장소면 다음 장소가 없으니 끝없이
+  if (index + 1 < places.length) arrive = places[index + 1].from // 다음 장소에 닿은 시각
+  const list = []
+  for (const photo of shownPhotos.value) {
+    if (photo.minutes > leave && photo.minutes < arrive) list.push(photo)
+  }
+  return list
+}
+
 // 3D 화면에서 재생을 시작했으면 오른쪽 칸에 지금 장소와 장소 목록만 보여 주고 정산을 숨김 (11/23 피드백, 사진은 12/1부터 3D 위에 크게)
 //   재생을 누르기 전, [처음으로]를 누른 뒤에는 false → 예전 내용 그대로
 const isPhotoMode = computed(() => isUnity3d.value && isPlayStarted.value)
@@ -753,7 +767,10 @@ const shownPlaces = computed(() => {
   const list = []
   for (const stay of clusters.value.stays) {
     const day = Math.floor(stay.from / MINUTES_PER_DAY) + 1
-    if (isShownDay(day)) list.push(stay)
+    if (!isShownDay(day)) continue
+    // 12/2: 이름도 없고 사진도 없는 곳은 목록에 안 넣음 ("이름 없는 곳"만 덩그러니 나오지 않게)
+    if (!stay.name && photosOfPlace(stay).length === 0) continue
+    list.push(stay)
   }
   return list
 })
@@ -2651,7 +2668,7 @@ watch(shownPhotos, drawPhotoMarkers)
           <h2>장소 <small>{{ shownPlaces.length }}곳 · 누르면 지도에서 보여요</small></h2>
           <button type="button" class="wr-place__add" :disabled="placeUploadId !== null" @click="pickPlacePhotos(null)">{{ placeUploadId === 'all' ? '올리는 중…' : '＋ 사진·영상' }}</button>
         </div>
-        <div v-for="place in shownPlaces" :key="place.id" class="wr-place">
+        <div v-for="(place, index) in shownPlaces" :key="place.id" class="wr-place">
           <!-- 장소 이름 줄: 왼쪽 이름·시각(누르면 지도로), 오른쪽 [＋ 사진] (11/19 피드백: 장소 옆에) -->
           <div class="wr-place__head">
             <button type="button" class="wr-placerow" @click="focusCluster(place)">
@@ -2667,6 +2684,17 @@ watch(shownPhotos, drawPhotoMarkers)
               <img v-else :src="photo.url" alt="" loading="lazy" />
               <span v-if="photo.mediaType === 'video'">▶</span>
             </button>
+          </div>
+          <!-- 이동 중 (12/2): 이 장소를 떠나 다음 장소로 가는 길에 찍은 사진. 사진이 없으면 이 줄은 안 나옴 -->
+          <div v-if="movingPhotosAfter(index).length > 0" class="wr-place__moving">
+            <small>이동 중</small>
+            <div class="wr-place__photos">
+              <button v-for="(photo, i) in movingPhotosAfter(index)" :key="photo.id" type="button" class="wr-place__thumb" :aria-label="photo.takenAt + ' 이동 중 사진 크게 보기'" @click="openViewer(movingPhotosAfter(index), i)">
+                <video v-if="photo.mediaType === 'video'" :src="photo.url + '#t=0.1'" muted preload="metadata"></video>
+                <img v-else :src="photo.url" alt="" loading="lazy" />
+                <span v-if="photo.mediaType === 'video'">▶</span>
+              </button>
+            </div>
           </div>
         </div>
         <input ref="placeInput" type="file" multiple accept="image/*,video/*" hidden @change="uploadPlacePhotos" />
@@ -2933,6 +2961,8 @@ watch(shownPhotos, drawPhotoMarkers)
 .wr-place__thumb { position: relative; width: 64px; height: 64px; padding: 0; overflow: hidden; border: 0; border-radius: var(--radius-md); background: var(--line); cursor: zoom-in; }
 .wr-place__thumb img, .wr-place__thumb video { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .wr-place__thumb span { position: absolute; right: 4px; bottom: 4px; padding: 0 5px; border-radius: var(--radius-full); background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 10px; }
+.wr-place__moving { margin-left: 12px; padding-left: 8px; border-left: 2px dashed var(--line); }
+.wr-place__moving small { display: block; padding: 6px 4px; color: var(--ink-muted); font-size: 12px; }
 .wr-place__head { display: flex; align-items: center; gap: 8px; }
 .wr-place__head .wr-placerow { flex: 1; min-width: 0; }
 .wr-place__add { flex: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: var(--radius-full); background: #fff; color: var(--navy); font: inherit; font-size: 12px; font-weight: 700; white-space: nowrap; cursor: pointer; }
