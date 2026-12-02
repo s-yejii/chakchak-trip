@@ -2646,7 +2646,8 @@ watch(shownPhotos, drawPhotoMarkers)
 
       <!-- 숫자 4개 -->
       <div class="wr-kpis">
-        <div><b>{{ summary.visited }}<small>/{{ summary.total }}</small></b><span>다녀온 곳</span></div>
+        <!-- 12/2 강사님 피드백: "간 곳/계획한 곳"(13/14)으로 견주지 않고, 아래 '장소' 카드와 같은 수(계획했든 안 했든 실제로 머문 곳)만 -->
+        <div><b>{{ shownPlaces.length }}</b><span>다녀온 곳</span></div>
         <div><b>{{ movedText }}</b><span>이동 거리</span></div>
         <div><b>{{ toWon(summary.cost) }}</b><span>쓴 돈</span></div>
         <div><b>{{ toWon(summary.perPerson) }}</b><span>1인당</span></div>
